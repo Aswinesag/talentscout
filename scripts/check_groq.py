@@ -1,3 +1,8 @@
+# ruff: noqa: E402
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
 import httpx
 
 from talent_scout.config import get_settings

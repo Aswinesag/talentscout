@@ -1,0 +1,24 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	assess(assess)
+	clarify(clarify)
+	unresolved(unresolved)
+	plan(plan)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> assess;
+	assess -. &nbsp;end&nbsp; .-> __end__;
+	assess -.-> clarify;
+	assess -.-> plan;
+	assess -.-> unresolved;
+	clarify -. &nbsp;end&nbsp; .-> __end__;
+	clarify -.-> assess;
+	plan --> __end__;
+	unresolved --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

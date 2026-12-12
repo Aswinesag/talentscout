@@ -1,3 +1,8 @@
+# ruff: noqa: E402
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
 import importlib
 import platform
 import sys
