@@ -728,11 +728,13 @@ def evaluate_relevance(
     # 2. Construct payload-aware batches
     # ---------------------------------------------
 
-    batches = build_batches(
-        items=pending,
-        serializer=build_posting_payload,
-        max_items=batch_size,
-        max_characters=max_batch_characters,
+    batches = list(
+        build_batches(
+            items=pending,
+            serializer=build_posting_payload,
+            max_items=batch_size,
+            max_characters=max_batch_characters,
+        )
     )
 
     # ---------------------------------------------
