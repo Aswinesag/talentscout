@@ -1,0 +1,132 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import (
+    Field,
+    HttpUrl,
+    SecretStr,
+    model_validator,
+)
+from pydantic_settings import (
+    BaseSettings,
+    SettingsConfigDict,
+)
+
+
+class Settings(BaseSettings):
+    """Centralized, validated application configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = "TalentScout"
+
+    app_env: Literal[
+        "development",
+        "testing",
+        "production",
+    ] = "development"
+
+    log_level: Literal[
+        "DEBUG",
+        "INFO",
+        "WARNING",
+        "ERROR",
+        "CRITICAL",
+    ] = "INFO"
+
+    # LLM
+    llm_provider: Literal["gemini", "groq"] = "gemini"
+
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.8-flash"
+
+    groq_api_key: SecretStr = SecretStr("")
+    groq_model: str = ""
+
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+
+    llm_timeout_seconds: int = Field(default=60, ge=5, le=300)
+
+    # Adzuna
+    adzuna_app_id: SecretStr = SecretStr("")
+    adzuna_app_key: SecretStr = SecretStr("")
+
+    adzuna_base_url: HttpUrl = HttpUrl("https://api.adzuna.com/v1/api")
+
+    # Search
+    search_lookback_days: int = Field(default=30, ge=1, le=90)
+
+    search_target_postings: int = Field(default=250, ge=1, le=1000)
+
+    search_min_postings: int = Field(default=50, ge=1)
+
+    search_max_postings: int = Field(default=400, ge=1, le=1000)
+
+    search_max_retries: int = Field(default=2, ge=0, le=2)
+
+    search_max_tool_calls: int = Field(default=30, ge=1, le=100)
+
+    # Human-in-the-loop
+    max_clarification_rounds: int = Field(default=2, ge=1, le=5)
+
+    enable_plan_approval: bool = False
+
+    # HTTP
+    http_timeout_seconds: int = Field(default=20, ge=1, le=120)
+
+    http_max_retries: int = Field(default=3, ge=0, le=5)
+
+    # Analysis
+    batch_size: int = Field(default=25, ge=1, le=200)
+
+    max_parallel_batches: int = Field(default=3, ge=1, le=10)
+
+    # Persistence
+    checkpoint_db_path: str = "artifacts/checkpoints.sqlite"
+
+    @model_validator(mode="after")
+    def validate_search_limits(self) -> "Settings":
+        if not (
+            self.search_min_postings
+            <= self.search_target_postings
+            <= self.search_max_postings
+        ):
+            raise ValueError(
+                "Search limits must satisfy: minimum <= target <= maximum."
+            )
+
+        return self
+
+    def validate_jobs_credentials(self) -> None:
+        if not self.adzuna_app_id.get_secret_value():
+            raise ValueError("ADZUNA_APP_ID is missing.")
+
+        if not self.adzuna_app_key.get_secret_value():
+            raise ValueError("ADZUNA_APP_KEY is missing.")
+
+    def validate_llm_credentials(self) -> None:
+        if self.llm_provider == "gemini":
+            if not self.gemini_api_key.get_secret_value():
+                raise ValueError("GEMINI_API_KEY is missing.")
+
+            if not self.gemini_model.strip():
+                raise ValueError("GEMINI_MODEL is missing.")
+
+        elif self.llm_provider == "groq":
+            if not self.groq_api_key.get_secret_value():
+                raise ValueError("GROQ_API_KEY is missing.")
+
+            if not self.groq_model.strip():
+                raise ValueError("GROQ_MODEL is missing.")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the cached application settings."""
+    return Settings()
