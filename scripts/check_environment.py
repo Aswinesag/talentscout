@@ -9,15 +9,15 @@ PACKAGES = {
     "langgraph": "langgraph",
     "langchain": "langchain",
     "langchain-core": "langchain_core",
-    "langchain-google-genai": "langchain_google_genai",
     "langchain-groq": "langchain_groq",
+    "groq": "groq",
     "pydantic": "pydantic",
     "pydantic-settings": "pydantic_settings",
     "httpx": "httpx",
     "tenacity": "tenacity",
     "numpy": "numpy",
     "streamlit": "streamlit",
-    "langgraph-checkpoint-sqlite": "langgraph.checkpoint.sqlite",
+    "langgraph-checkpoint-sqlite": ("langgraph.checkpoint.sqlite"),
     "pytest": "pytest",
     "respx": "respx",
 }
@@ -43,12 +43,12 @@ def main() -> int:
     for distribution, module in PACKAGES.items():
         try:
             importlib.import_module(module)
-            installed_version = version(distribution)
 
-            print(f"[PASS] {distribution}: {installed_version}")
+            print(f"[PASS] {distribution}: {version(distribution)}")
 
         except Exception as exc:
             failures.append(distribution)
+
             print(f"[FAIL] {distribution}: {type(exc).__name__}")
 
     if failures:
@@ -59,11 +59,21 @@ def main() -> int:
     try:
         settings = get_settings()
 
+        settings.validate_llm_credentials()
+        settings.validate_jobs_credentials()
+
         print("\nConfiguration verification:")
+
         print(f"Application: {settings.app_name}")
         print(f"Environment: {settings.app_env}")
         print(f"LLM provider: {settings.llm_provider}")
+        print(f"Groq model: {settings.groq_model}")
+
+        print("Groq credentials: CONFIGURED")
+        print("Adzuna credentials: CONFIGURED")
+
         print(f"Target postings: {settings.search_target_postings}")
+
         print(f"Maximum search retries: {settings.search_max_retries}")
 
     except Exception as exc:
@@ -71,6 +81,7 @@ def main() -> int:
         return 1
 
     print("\nENVIRONMENT SMOKE TEST: PASSED")
+
     return 0
 
 
