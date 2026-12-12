@@ -7,6 +7,9 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from talent_scout.processing.posting_signals import (
+    infer_work_mode,
+)
 from talent_scout.schemas.posting import JobPosting
 from talent_scout.schemas.retrieval import SearchQuery
 
@@ -84,24 +87,6 @@ def parse_predicted(value: Any) -> bool | None:
         return False
 
     return None
-
-
-def infer_work_mode(title: str) -> str:
-    text = title.casefold()
-
-    if re.search(r"\bhybrid\b", text):
-        return "hybrid"
-
-    if re.search(
-        r"\b(remote|work from home|fully remote)\b",
-        text,
-    ):
-        return "remote"
-
-    if re.search(r"\b(on[- ]?site|office[- ]based)\b", text):
-        return "onsite"
-
-    return "unknown"
 
 
 def safe_url(value: Any) -> str | None:
@@ -192,7 +177,10 @@ def normalize_posting(
             salary_currency=salary_currency,
             salary_period=salary_period,
             salary_is_predicted=parse_predicted(raw.get("salary_is_predicted")),
-            work_mode=infer_work_mode(title),
+            work_mode=infer_work_mode(
+                title,
+                description,
+            ),
             created_at=parse_datetime(raw.get("created")),
             retrieved_at=datetime.now(UTC),
             source_url=safe_url(raw.get("redirect_url")),

@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from talent_scout.schemas.relevance import PostingAssessment
+
 
 class SearchQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -60,6 +62,16 @@ class RelevanceDecision(BaseModel):
     ]
 
     reason: str
+
+    occupational_verdict: Literal[
+        "relevant",
+        "irrelevant",
+        "uncertain",
+    ] = "uncertain"
+
+    assessment: PostingAssessment | None = None
+
+    policy_version: str = "legacy"
 
 
 class RelevanceBatch(BaseModel):
