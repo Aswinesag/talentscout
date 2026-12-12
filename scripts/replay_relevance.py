@@ -1,19 +1,32 @@
+from __future__ import annotations
+
 import argparse
 import json
 import logging
 from collections import Counter
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from talent_scout.config import get_settings
-from talent_scout.processing.cohorts import (
-    build_cohorts,
+from talent_scout.processing.assessment_cache import (
+    assessment_statistics,
 )
+from talent_scout.processing.cohorts import build_cohorts
 from talent_scout.processing.inference_budget import (
     InferenceBudget,
 )
+from talent_scout.processing.inference_controller import (
+    InferenceController,
+)
+from talent_scout.processing.persistence import (
+    atomic_write_json,
+)
 from talent_scout.processing.relevance import (
     evaluate_relevance,
+)
+from talent_scout.processing.replay_checkpoint import (
+    ReplayCheckpoint,
+    fingerprint_payload,
 )
 from talent_scout.providers.llm import (
     create_relevance_llm,
@@ -21,42 +34,29 @@ from talent_scout.providers.llm import (
 from talent_scout.schemas.posting import JobPosting
 from talent_scout.schemas.search import SearchPlan
 
-logger = logging.getLogger(__name__)
-
 
 def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def write_json(
-    path: Path,
-    content,
-) -> None:
-    path.write_text(
-        json.dumps(
-            content,
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
 
 
 def compare_decisions(
     previous: list[dict],
     current: list[dict],
 ) -> dict:
+
     old_index = {item["posting_id"]: item for item in previous}
 
-    transitions: Counter = Counter()
-    changes: list[dict] = []
+    transitions = Counter()
+    changes = []
 
     for item in current:
-        posting_id = item["posting_id"]
-
-        old = old_index.get(posting_id)
+        old = old_index.get(item["posting_id"])
 
         if old is None:
+            continue
+
+        if item.get("execution_status") != "completed":
+            transitions["assessment incomplete"] += 1
             continue
 
         old_verdict = old["verdict"]
@@ -67,18 +67,23 @@ def compare_decisions(
         if old_verdict != new_verdict:
             changes.append(
                 {
-                    "posting_id": posting_id,
+                    "posting_id": item["posting_id"],
                     "previous_verdict": old_verdict,
                     "current_verdict": new_verdict,
                     "previous_reason": old.get("reason"),
                     "current_reason": item.get("reason"),
-                    "occupational_verdict": item.get("occupational_verdict"),
                 }
             )
 
     return {
         "previous_distribution": dict(Counter(item["verdict"] for item in previous)),
-        "current_distribution": dict(Counter(item["verdict"] for item in current)),
+        "current_distribution": dict(
+            Counter(
+                item["verdict"]
+                for item in current
+                if item.get("execution_status") == "completed"
+            )
+        ),
         "transitions": dict(transitions),
         "changed_decisions": len(changes),
         "changes": changes,
@@ -86,28 +91,16 @@ def compare_decisions(
 
 
 def main() -> int:
+
     parser = argparse.ArgumentParser(
-        description=("Replay relevance classification using stored real postings.")
+        description=("Replay relevance assessments using stored real job postings.")
     )
 
     parser.add_argument("thread_id")
-
-    parser.add_argument(
-        "--model",
-        default=None,
-    )
-
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=None,
-    )
-
-    parser.add_argument(
-        "--max-calls",
-        type=int,
-        default=None,
-    )
+    parser.add_argument("--model")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--max-calls", type=int)
+    parser.add_argument("--resume")
 
     args = parser.parse_args()
 
@@ -116,6 +109,14 @@ def main() -> int:
 
     if args.max_calls is not None and args.max_calls < 1:
         parser.error("--max-calls must be positive.")
+
+    try:
+        thread_id = str(UUID(args.thread_id))
+
+        replay_id = str(UUID(args.resume)) if args.resume else str(uuid4())
+
+    except ValueError:
+        parser.error("Invalid thread or replay UUID.")
 
     logging.basicConfig(
         level=logging.INFO,
@@ -126,17 +127,24 @@ def main() -> int:
 
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-    source_dir = Path("artifacts") / "retrieval" / args.thread_id
+    source_dir = Path("artifacts") / "retrieval" / thread_id
 
     if not source_dir.is_dir():
-        print("[ERROR] Retrieval artifact directory not found.")
-
+        print("[ERROR] Retrieval artifacts not found.")
         return 1
+
+    output_dir = Path("artifacts") / "replays" / thread_id / replay_id
 
     settings = get_settings()
 
     if args.model:
-        settings = settings.model_copy(update={"relevance_model": args.model})
+        settings = settings.model_copy(
+            update={
+                "relevance_model": args.model,
+            }
+        )
+
+    model_name = settings.relevance_model.strip() or settings.groq_model
 
     plan = SearchPlan.model_validate(read_json(source_dir / "search_plan.json"))
 
@@ -145,45 +153,123 @@ def main() -> int:
         for record in read_json(source_dir / "raw_postings.json")
     ]
 
-    previous_decisions = read_json(source_dir / "relevance_decisions.json")
-
     if args.limit is not None:
         postings = postings[: args.limit]
 
     selected_ids = {posting.posting_id for posting in postings}
 
-    previous_decisions = [
-        decision
-        for decision in previous_decisions
-        if decision["posting_id"] in selected_ids
+    previous = [
+        record
+        for record in read_json(source_dir / "relevance_decisions.json")
+        if record["posting_id"] in selected_ids
     ]
 
-    model_name = settings.relevance_model.strip() or settings.groq_model
+    fingerprint = fingerprint_payload(
+        {
+            "plan": plan.model_dump(mode="json"),
+            "postings": [posting.model_dump(mode="json") for posting in postings],
+            "model": model_name,
+            "policy_version": "2.1",
+            "batch_size": settings.relevance_batch_size,
+            "max_batch_characters": (settings.relevance_max_batch_characters),
+            "max_attempts": (settings.relevance_max_attempts),
+        }
+    )
 
-    print("=" * 70)
-    print("TALENTSCOUT | RELEVANCE REPLAY")
-    print("=" * 70)
+    if args.resume:
+        if not output_dir.is_dir():
+            print("[ERROR] Replay directory not found.")
+            return 1
 
-    print(f"Role: {plan.primary_title}")
-    print(f"Location: {plan.location}")
-    print(f"Stored postings: {len(postings)}")
-    print(f"Relevance model: {model_name}")
+    else:
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=False,
+        )
 
-    llm = create_relevance_llm(settings)
+    checkpoint = ReplayCheckpoint(
+        path=output_dir / "checkpoint.json",
+        fingerprint=fingerprint,
+        resume=bool(args.resume),
+    )
+
+    pending = [
+        posting
+        for posting in postings
+        if posting.posting_id not in checkpoint.decisions
+    ]
+
+    max_calls = args.max_calls or settings.relevance_max_model_calls
+
+    previous_calls = checkpoint.inference.get("used_calls", 0)
+
+    if previous_calls > max_calls:
+        parser.error(
+            "--max-calls cannot be smaller than the previously consumed call budget."
+        )
 
     budget = InferenceBudget(
-        max_calls=(args.max_calls or settings.relevance_max_model_calls)
+        max_calls=max_calls,
+        used_calls=previous_calls,
     )
 
-    decisions = evaluate_relevance(
-        postings=postings,
-        plan=plan,
-        llm=llm,
-        batch_size=(settings.relevance_batch_size),
-        max_batch_characters=(settings.relevance_max_batch_characters),
-        budget=budget,
-        max_attempts=(settings.relevance_max_attempts),
-    )
+    controller = InferenceController(settings)
+
+    print("=" * 70)
+    print("TALENTSCOUT | RESUMABLE RELEVANCE REPLAY")
+    print("=" * 70)
+
+    print(f"Replay ID: {replay_id}")
+    print(f"Role: {plan.primary_title}")
+    print(f"Location: {plan.location}")
+    print(f"Model: {model_name}")
+    print(f"Stored postings: {len(postings)}")
+    print(f"Completed cache: {len(checkpoint.decisions)}")
+    print(f"Pending evaluation: {len(pending)}")
+    print(f"Remaining model calls: {budget.remaining_calls}")
+    print(f"Checkpoint: {checkpoint.path.resolve()}")
+
+    def persist_batch(decisions):
+
+        checkpoint.update(
+            decisions=decisions,
+            inference={
+                **budget.as_dict(),
+                **controller.statistics(),
+            },
+        )
+
+    try:
+        if pending:
+            llm = create_relevance_llm(settings)
+
+            evaluate_relevance(
+                postings=pending,
+                plan=plan,
+                llm=llm,
+                batch_size=(settings.relevance_batch_size),
+                max_batch_characters=(settings.relevance_max_batch_characters),
+                budget=budget,
+                max_attempts=(settings.relevance_max_attempts),
+                controller=controller,
+                on_batch_complete=persist_batch,
+            )
+
+    except KeyboardInterrupt:
+        checkpoint.inference = {
+            **budget.as_dict(),
+            **controller.statistics(),
+        }
+
+        checkpoint.save()
+
+        print("\nReplay interrupted.")
+        print("Completed batches have been preserved.")
+        print(f"Resume ID: {replay_id}")
+
+        return 130
+
+    decisions = [checkpoint.decisions[posting.posting_id] for posting in postings]
 
     serialized = [decision.model_dump(mode="json") for decision in decisions]
 
@@ -192,40 +278,51 @@ def main() -> int:
         decisions,
     )
 
+    execution = assessment_statistics(decisions)
+
     comparison = compare_decisions(
-        previous_decisions,
+        previous,
         serialized,
     )
 
-    output_dir = Path("artifacts") / "replays" / args.thread_id / str(uuid4())
+    inference = {
+        **budget.as_dict(),
+        **controller.statistics(),
+    }
 
-    output_dir.mkdir(
-        parents=True,
-        exist_ok=False,
-    )
+    checkpoint.inference = inference
+    checkpoint.save()
 
     files = {
         "relevance_decisions.json": serialized,
         "comparison.json": comparison,
-        "cohort_statistics.json": (cohorts.statistics()),
+        "cohort_statistics.json": {
+            **cohorts.statistics(),
+            **execution,
+        },
         "relevant_postings.json": [
             posting.model_dump(mode="json") for posting in cohorts.exact
         ],
         "occupational_postings.json": [
             posting.model_dump(mode="json") for posting in cohorts.occupational
         ],
-        "inference_statistics.json": (budget.as_dict()),
+        "inference_statistics.json": inference,
         "replay_metadata.json": {
-            "source_thread_id": args.thread_id,
+            "source_thread_id": thread_id,
+            "replay_id": replay_id,
             "model": model_name,
             "policy_version": "2.1",
-            "postings_evaluated": len(postings),
+            "postings_selected": len(postings),
             "adzuna_calls": 0,
+            "complete": (
+                execution["failed_assessments"] == 0
+                and execution["pending_assessments"] == 0
+            ),
         },
     }
 
     for filename, content in files.items():
-        write_json(
+        atomic_write_json(
             output_dir / filename,
             content,
         )
@@ -235,7 +332,8 @@ def main() -> int:
         "current": comparison["current_distribution"],
         "transitions": comparison["transitions"],
         "cohorts": cohorts.statistics(),
-        "inference": budget.as_dict(),
+        "execution": execution,
+        "inference": inference,
     }
 
     print(
@@ -247,6 +345,10 @@ def main() -> int:
     )
 
     print(f"\nReplay artifacts: {output_dir.resolve()}")
+
+    if execution["failed_assessments"] or execution["pending_assessments"]:
+        print("Replay incomplete. Resume is available.")
+        return 2
 
     return 0
 

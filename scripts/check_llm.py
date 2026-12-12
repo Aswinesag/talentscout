@@ -50,9 +50,8 @@ def extract_text(content: str | list) -> str:
         if isinstance(block, str):
             parts.append(block)
 
-        elif isinstance(block, dict):
-            if block.get("type") == "text":
-                parts.append(block.get("text", ""))
+        elif isinstance(block, dict) and block.get("type") == "text":
+            parts.append(block.get("text", ""))
 
     return "\n".join(parts).strip()
 

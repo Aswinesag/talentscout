@@ -12,44 +12,60 @@ logger = logging.getLogger(__name__)
 def assess_coverage(
     state: ScoutState,
 ) -> dict:
+    """Separate sample sufficiency from execution completeness."""
+
     plan = state["search_plan"]
-
     raw_postings = state.get("raw_postings", [])
-    relevant_postings = state.get(
-        "relevant_postings",
-        [],
-    )
-
-    decisions = state.get(
-        "relevance_decisions",
-        [],
-    )
-
+    relevant_postings = state.get("relevant_postings", [])
+    decisions = state.get("relevance_decisions", [])
     attempts = state.get("search_attempts", [])
 
     relevant_count = len(relevant_postings)
 
-    if relevant_count >= plan.target_postings:
+    completed = sum(
+        record.get("execution_status") == "completed" for record in decisions
+    )
+
+    failed = sum(record.get("execution_status") == "failed" for record in decisions)
+
+    pending = sum(record.get("execution_status") == "pending" for record in decisions)
+
+    successful_searches = sum(
+        record["status"] in {"success", "empty"} for record in attempts
+    )
+
+    failed_searches = sum(record["status"] == "failed" for record in attempts)
+
+    incomplete = (
+        failed > 0
+        or pending > 0
+        or bool(state.get("relevance_halted_reason"))
+        or bool(state.get("retrieval_fatal_error"))
+        or (successful_searches == 0 and failed_searches > 0)
+    )
+
+    if incomplete:
+        coverage = "incomplete"
+
+    elif relevant_count >= plan.target_postings:
         coverage = "target_met"
+
     elif relevant_count >= plan.minimum_postings:
         coverage = "sufficient"
+
     elif relevant_count > 0:
         coverage = "limited"
+
     else:
         coverage = "empty"
 
     statistics = RetrievalStatistics(
         tool_calls=state.get("tool_calls_used", 0),
-        successful_searches=sum(
-            record["status"] in {"success", "empty"} for record in attempts
-        ),
-        failed_searches=sum(record["status"] == "failed" for record in attempts),
+        successful_searches=successful_searches,
+        failed_searches=failed_searches,
         raw_postings_received=sum(record["received_count"] for record in attempts),
         normalized_postings=sum(record["normalized_count"] for record in attempts),
-        duplicates_removed=state.get(
-            "duplicates_removed",
-            0,
-        ),
+        duplicates_removed=state.get("duplicates_removed", 0),
         unique_postings=len(raw_postings),
         relevant_postings=relevant_count,
         irrelevant_postings=sum(
@@ -58,19 +74,20 @@ def assess_coverage(
         uncertain_postings=sum(
             record["verdict"] == "uncertain" for record in decisions
         ),
-        broadening_attempts=state.get(
-            "search_retry_count",
-            0,
-        ),
+        completed_assessments=completed,
+        failed_assessments=failed,
+        pending_assessments=pending,
+        broadening_attempts=state.get("search_retry_count", 0),
         coverage=coverage,
     )
 
     logger.info(
-        "Coverage=%s | relevant=%s | target=%s | minimum=%s",
+        "Coverage=%s | relevant=%s | completed=%s | failed=%s | pending=%s",
         coverage,
         relevant_count,
-        plan.target_postings,
-        plan.minimum_postings,
+        completed,
+        failed,
+        pending,
     )
 
     return {
@@ -122,51 +139,61 @@ def broaden_search(
 def finalize_retrieval(
     state: ScoutState,
 ) -> dict:
+    """Finalize retrieval with explicit evidence limitations."""
+
     statistics = state["retrieval_statistics"]
+    plan = state["search_plan"]
 
     warnings = list(state.get("retrieval_warnings", []))
 
     count = statistics["relevant_postings"]
+    coverage = statistics["coverage"]
 
-    plan = state["search_plan"]
+    completed = statistics.get("completed_assessments", 0)
+
+    failed = statistics.get("failed_assessments", 0)
+
+    pending = statistics.get("pending_assessments", 0)
+
+    occupational_count = len(state.get("occupational_postings", []))
 
     if count < plan.target_postings:
         warnings.append(
-            f"Preferred target of "
-            f"{plan.target_postings} relevant postings "
-            f"was not reached. "
-            f"Collected {count} confirmed exact matches."
+            f"Preferred target of {plan.target_postings} "
+            f"relevant postings was not reached. "
+            f"Confirmed exact matches: {count}."
         )
 
-    cohort_statistics = state.get(
-        "cohort_statistics",
-        {},
-    )
-
-    occupational_count = cohort_statistics.get(
-        "occupational_postings",
-        0,
-    )
-
-    if occupational_count > count:
+    if occupational_count != count:
         warnings.append(
-            f"{occupational_count} occupationally relevant "
-            f"postings were identified, including {count} "
-            "confirmed exact hiring matches. "
+            f"Occupational cohort: {occupational_count}; "
+            f"exact-match cohort: {count}. "
             "These cohorts must be reported separately."
         )
 
-    if state.get("relevance_halted_reason"):
+    if coverage == "incomplete":
         warnings.append(
-            "Relevance inference terminated before all "
-            "semantic assessments could be completed."
+            "Retrieval or relevance processing was incomplete. "
+            "Available confirmed postings represent partial "
+            "evidence, not a complete market assessment."
         )
+
+    if failed or pending:
+        warnings.append(
+            f"Assessment execution: {completed} completed, "
+            f"{failed} failed, {pending} pending."
+        )
+
+    if state.get("relevance_halted_reason"):
+        warnings.append(state["relevance_halted_reason"])
+
+    if state.get("retrieval_fatal_error"):
+        warnings.append(state["retrieval_fatal_error"])
 
     if statistics["successful_searches"] == 0:
         warnings.append(
             "No successful provider search was recorded. "
-            "The absence of retrieved evidence cannot "
-            "establish an absence of market demand."
+            "This cannot establish an absence of market demand."
         )
 
     elif statistics["raw_postings_received"] == 0:
@@ -176,23 +203,24 @@ def finalize_retrieval(
             "This does not establish zero market demand."
         )
 
-    if statistics["coverage"] in {
-        "limited",
-        "empty",
-    }:
+    if coverage in {"limited", "empty"}:
         warnings.append(
             f"Only {count} confirmed relevant postings "
-            "were available. Subsequent market analysis "
-            "must disclose the limited evidence."
+            "were available. Subsequent analytics must "
+            "disclose the limited sample."
         )
 
-    uncertain = statistics["uncertain_postings"]
+    semantic_uncertainty = sum(
+        record["verdict"] == "uncertain"
+        and record.get("execution_status") == "completed"
+        for record in state.get("relevance_decisions", [])
+    )
 
-    if uncertain:
+    if semantic_uncertainty:
         warnings.append(
-            f"{uncertain} postings were excluded from "
-            "the confirmed sample because relevance "
-            "could not be established."
+            f"{semantic_uncertainty} completed assessments "
+            "remained semantically uncertain and were "
+            "excluded from the confirmed exact-match sample."
         )
 
     if statistics["failed_searches"]:
@@ -201,20 +229,9 @@ def finalize_retrieval(
             "Retrieved evidence may be incomplete."
         )
 
-    if statistics["successful_searches"] == 0 and statistics["failed_searches"] > 0:
-        warnings.append(
-            "No provider search completed successfully. "
-            "This must not be interpreted as zero "
-            "market demand."
-        )
-
     status = (
         "retrieval_complete"
-        if statistics["coverage"]
-        in {
-            "target_met",
-            "sufficient",
-        }
+        if coverage in {"target_met", "sufficient"}
         else "retrieval_limited"
     )
 

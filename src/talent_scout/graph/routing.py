@@ -53,11 +53,13 @@ def after_coverage(
     state: ScoutState,
     settings: Settings,
 ) -> CoverageRoute:
+
     statistics = state["retrieval_statistics"]
 
     if statistics["coverage"] in {
         "target_met",
         "sufficient",
+        "incomplete",
     }:
         return "finalize"
 
@@ -67,13 +69,11 @@ def after_coverage(
     if state.get("relevance_halted_reason"):
         return "finalize"
 
-    inference = state.get(
-        "relevance_inference_statistics",
-        {},
-    )
+    inference = state.get("relevance_inference_statistics", {})
 
-    if inference and inference.get("remaining_calls") == 0:
+    if inference.get("remaining_calls") == 0:
         return "finalize"
+
     if state.get("search_retry_count", 0) >= settings.search_max_retries:
         return "finalize"
 

@@ -131,3 +131,73 @@ def test_fatal_provider_error_stops():
         )
         == "finalize"
     )
+
+
+def test_failed_assessment_is_incomplete():
+    state = make_state(0)
+
+    state["relevance_decisions"] = [
+        {
+            "posting_id": "job-1",
+            "verdict": "uncertain",
+            "execution_status": "failed",
+        }
+    ]
+
+    state.update(assess_coverage(state))
+
+    assert state["retrieval_statistics"]["coverage"] == "incomplete"
+
+    assert after_coverage(state, make_settings()) == "finalize"
+
+
+def test_pending_assessment_is_incomplete():
+    state = make_state(0)
+
+    state["relevance_decisions"] = [
+        {
+            "posting_id": "job-1",
+            "verdict": "uncertain",
+            "execution_status": "pending",
+        }
+    ]
+
+    state.update(assess_coverage(state))
+
+    assert state["retrieval_statistics"]["coverage"] == "incomplete"
+
+
+def test_semantic_uncertainty_not_execution_failure():
+    state = make_state(0)
+
+    state["relevance_decisions"] = [
+        {
+            "posting_id": "job-1",
+            "verdict": "uncertain",
+            "execution_status": "completed",
+        }
+    ]
+
+    state.update(assess_coverage(state))
+
+    assert state["retrieval_statistics"]["coverage"] == "empty"
+
+
+def test_incomplete_overrides_target_met():
+    state = make_state(250)
+
+    state["relevance_halted_reason"] = "Provider unavailable."
+
+    state.update(assess_coverage(state))
+
+    assert state["retrieval_statistics"]["coverage"] == "incomplete"
+
+
+def test_provider_failure_not_empty_market():
+    state = make_state(0)
+
+    state["retrieval_fatal_error"] = "Authentication failure."
+
+    state.update(assess_coverage(state))
+
+    assert state["retrieval_statistics"]["coverage"] == "incomplete"

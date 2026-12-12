@@ -101,24 +101,23 @@ def is_acceptable_variant(
     # 4. Reject known occupational substitutions
     # -------------------------------------------------
 
-    if primary == "software engineer":
-        if candidate in SOFTWARE_ENGINEERING_EXCLUSIONS:
-            return False
+    if primary == "software engineer" and candidate in SOFTWARE_ENGINEERING_EXCLUSIONS:
+        return False
 
     # Backend engineering and API engineering are
     # related, but not universally equivalent.
-    if (
+    is_backend_primary = (
         "backend engineer" in primary
         or "back-end engineer" in primary
         or "backend developer" in primary
         or "back-end developer" in primary
-    ):
-        if (
-            "api engineer" in candidate or "api developer" in candidate
-        ) and "api" not in primary:
-            return False
+    )
 
-    return True
+    return not (
+        is_backend_primary
+        and ("api engineer" in candidate or "api developer" in candidate)
+        and "api" not in primary
+    )
 
 
 def normalize_titles(

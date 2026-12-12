@@ -61,7 +61,9 @@ indent-style = "space"
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
-addopts = "-ra"
+# Project-local temp root: the default %TEMP%\\pytest-of-<user> root on this
+# machine has broken ACLs (created by an elevated process) and cannot be used.
+addopts = "-ra --basetemp=.pytest_tmp"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]

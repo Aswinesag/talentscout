@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import logging
 
@@ -28,6 +30,9 @@ from talent_scout.processing.query_scheduler import (
 from talent_scout.processing.relevance import (
     evaluate_relevance,
 )
+from talent_scout.processing.search_recovery import (
+    execute_fallback_query,
+)
 from talent_scout.prompts.retrieval import RETRIEVAL_PROMPT
 from talent_scout.providers.adzuna import AdzunaClient
 from talent_scout.schemas.posting import JobPosting
@@ -38,11 +43,18 @@ from talent_scout.tools.jobs_search import (
 
 logger = logging.getLogger(__name__)
 
+RELEVANCE_POLICY_VERSION = "2.1"
+
+
+# ============================================================
+# RETRIEVAL INITIALIZATION
+# ============================================================
+
 
 def initialize_retrieval(
     state: ScoutState,
 ) -> dict:
-    """Initialize retrieval and inference accounting."""
+    """Initialize retrieval state and inference accounting."""
 
     plan = state["search_plan"]
 
@@ -68,18 +80,85 @@ def initialize_retrieval(
     }
 
 
+# ============================================================
+# SEARCH BUDGET ALLOCATION
+# ============================================================
+
+
+def allocate_attempt_budget(
+    attempt: int,
+    previous_calls: int,
+    settings: Settings,
+) -> int:
+    """Allocate search calls without exceeding the global budget."""
+
+    remaining_total = max(
+        0,
+        settings.search_max_tool_calls - previous_calls,
+    )
+
+    if remaining_total == 0:
+        return 0
+
+    # The final permitted attempt receives all remaining calls.
+    if attempt >= settings.search_max_retries:
+        attempt_budget = remaining_total
+
+    elif attempt == 0:
+        attempt_budget = max(
+            1,
+            settings.search_max_tool_calls // 2,
+        )
+
+    elif attempt == 1:
+        attempt_budget = max(
+            1,
+            settings.search_max_tool_calls // 3,
+        )
+
+    else:
+        attempt_budget = remaining_total
+
+    return min(
+        attempt_budget,
+        remaining_total,
+    )
+
+
+# ============================================================
+# REAL JOB RETRIEVAL
+# ============================================================
+
+
 def retrieve_jobs(
     state: ScoutState,
     llm: BaseChatModel,
     settings: Settings,
 ) -> dict:
-    """Retrieve real postings using bounded model-driven tools."""
+    """
+    Retrieve real job postings through bounded LangChain tools.
+
+    Primary execution:
+        LLM selects approved search queries.
+
+    Recovery execution:
+        Deterministic scheduler selects approved queries when
+        model-driven tool calling becomes unavailable or invalid.
+
+    Both execution paths share the same retrieval session,
+    query restrictions, deduplication rules and search budgets.
+    """
 
     plan = state["search_plan"]
 
     attempt = state.get(
         "search_retry_count",
         0,
+    )
+
+    active_lookback_days = state.get(
+        "active_lookback_days",
+        plan.lookback_days,
     )
 
     existing_postings = [
@@ -109,34 +188,14 @@ def retrieve_jobs(
         )
     )
 
-    remaining_total = max(
-        0,
-        settings.search_max_tool_calls - previous_calls,
-    )
+    # --------------------------------------------------------
+    # 1. Allocate bounded search budget
+    # --------------------------------------------------------
 
-    # Reserve part of the global search budget for
-    # subsequent broadening attempts.
-    if attempt >= settings.search_max_retries:
-        attempt_budget = remaining_total
-
-    elif attempt == 0:
-        attempt_budget = max(
-            1,
-            settings.search_max_tool_calls // 2,
-        )
-
-    elif attempt == 1:
-        attempt_budget = max(
-            1,
-            settings.search_max_tool_calls // 3,
-        )
-
-    else:
-        attempt_budget = remaining_total
-
-    attempt_budget = min(
-        attempt_budget,
-        remaining_total,
+    attempt_budget = allocate_attempt_budget(
+        attempt=attempt,
+        previous_calls=previous_calls,
+        settings=settings,
     )
 
     if attempt_budget <= 0:
@@ -147,21 +206,33 @@ def retrieve_jobs(
             "status": "filtering",
         }
 
+    if len(existing_postings) >= settings.search_max_postings:
+        warnings.append("Maximum retained posting limit reached.")
+
+        return {
+            "retrieval_warnings": list(dict.fromkeys(warnings)),
+            "status": "filtering",
+        }
+
     logger.info(
         "Retrieval attempt %s | lookback=%s days | "
         "tool budget=%s | previous unique postings=%s",
         attempt,
-        state["active_lookback_days"],
+        active_lookback_days,
         attempt_budget,
         len(existing_postings),
     )
+
+    # --------------------------------------------------------
+    # 2. Initialize the real provider and retrieval session
+    # --------------------------------------------------------
 
     with AdzunaClient(settings) as client:
         session = RetrievalSession(
             plan=plan,
             client=client,
             attempt=attempt,
-            lookback_days=state["active_lookback_days"],
+            lookback_days=active_lookback_days,
             max_tool_calls=attempt_budget,
             max_postings=settings.search_max_postings,
             postings=existing_postings,
@@ -171,10 +242,42 @@ def retrieve_jobs(
 
         search_tool = create_search_tool(session)
 
-        agent = llm.bind_tools([search_tool])
+        fallback_mode = False
+        fallback_calls = 0
+        consecutive_invalid_turns = 0
 
+        # ----------------------------------------------------
+        # 3. Bind the LangChain tool to the retrieval model
+        # ----------------------------------------------------
+
+        agent = None
+
+        try:
+            agent = llm.bind_tools([search_tool])
+
+        except Exception as exc:
+            fallback_mode = True
+
+            warnings.append(
+                f"Retrieval tool binding failed: "
+                f"{type(exc).__name__}. "
+                "Activated deterministic search recovery."
+            )
+
+            logger.warning(
+                "Retrieval tool binding failed: %s",
+                type(exc).__name__,
+            )
+
+        # ----------------------------------------------------
+        # 4. Establish the raw collection target
+        # ----------------------------------------------------
+        #
         # The raw collection target is intentionally larger
         # than the minimum required exact-match cohort.
+        #
+        # The hard retention cap remains authoritative.
+
         collection_target = min(
             settings.search_max_postings,
             len(existing_postings)
@@ -184,17 +287,30 @@ def retrieve_jobs(
             ),
         )
 
-        max_model_turns = attempt_budget + 3
+        # Additional orchestration iterations allow recovery
+        # from invalid model responses without increasing
+        # the actual search-call budget.
+        max_model_turns = attempt_budget * 2 + 3
 
-        consecutive_invalid_turns = 0
+        # ----------------------------------------------------
+        # 5. Execute bounded retrieval orchestration
+        # ----------------------------------------------------
 
         for _ in range(max_model_turns):
+            # ------------------------------------------------
+            # 5.1 Enforce hard execution limits
+            # ------------------------------------------------
+
             if (
                 session.remaining_calls <= 0
                 or session.fatal_error
                 or len(session.postings) >= settings.search_max_postings
             ):
                 break
+
+            # ------------------------------------------------
+            # 5.2 Rebuild eligible search candidates
+            # ------------------------------------------------
 
             history = previous_attempts + [
                 record.model_dump(mode="json") for record in session.attempts
@@ -220,13 +336,51 @@ def retrieve_jobs(
 
                 break
 
+            # ------------------------------------------------
+            # 5.3 Deterministic fallback execution
+            # ------------------------------------------------
+            #
+            # Once fallback mode is activated, it remains
+            # active for the current retrieval attempt.
+            #
+            # The same LangChain tool is invoked, ensuring
+            # identical validation and budget enforcement.
+
+            if fallback_mode:
+                fallback_calls += 1
+
+                recovered = execute_fallback_query(
+                    search_tool=search_tool,
+                    session=session,
+                    candidates=candidates,
+                )
+
+                if not recovered:
+                    warnings.append(
+                        "Deterministic search recovery "
+                        "could not execute an approved query."
+                    )
+
+                    logger.warning(
+                        "Deterministic recovery stopped "
+                        "without recording a search attempt."
+                    )
+
+                    break
+
+                continue
+
+            # ------------------------------------------------
+            # 5.4 Construct compact model context
+            # ------------------------------------------------
+
             context = {
                 "search_plan": plan.model_dump(mode="json"),
                 "active_lookback_days": (session.lookback_days),
                 "attempt": attempt,
                 "remaining_tool_calls": (session.remaining_calls),
                 "unique_postings": len(session.postings),
-                "collection_target": (collection_target),
+                "collection_target": collection_target,
                 "available_queries": [candidate.as_dict() for candidate in candidates],
                 "search_history": history,
                 "instruction": (
@@ -234,8 +388,6 @@ def retrieve_jobs(
                 ),
             }
 
-            # Use compact fresh context instead of retaining
-            # an increasingly large tool-call transcript.
             messages = [
                 SystemMessage(content=RETRIEVAL_PROMPT),
                 HumanMessage(
@@ -246,44 +398,83 @@ def retrieve_jobs(
                 ),
             ]
 
+            # ------------------------------------------------
+            # 5.5 Invoke the retrieval model
+            # ------------------------------------------------
+
+            if agent is None:
+                fallback_mode = True
+
+                warnings.append(
+                    "Retrieval model unavailable. "
+                    "Activated deterministic search recovery."
+                )
+
+                continue
+
             try:
                 response = agent.invoke(messages)
 
             except Exception as exc:
-                warnings.append(f"Retrieval model failed: {type(exc).__name__}.")
+                warnings.append(
+                    f"Retrieval model failed: "
+                    f"{type(exc).__name__}. "
+                    "Activated deterministic search recovery."
+                )
 
                 logger.warning(
-                    "Retrieval model failed: %s",
+                    "Retrieval model invocation failed: %s",
                     type(exc).__name__,
                 )
 
-                break
+                fallback_mode = True
+
+                continue
+
+            # ------------------------------------------------
+            # 5.6 Validate model response
+            # ------------------------------------------------
 
             if not isinstance(
                 response,
                 AIMessage,
             ):
-                warnings.append("Unexpected retrieval model response.")
+                warnings.append(
+                    "Unexpected retrieval model response. "
+                    "Activated deterministic search recovery."
+                )
 
-                break
+                logger.warning(
+                    "Unexpected retrieval response type: %s",
+                    type(response).__name__,
+                )
+
+                fallback_mode = True
+
+                continue
 
             if not response.tool_calls:
                 consecutive_invalid_turns += 1
 
                 logger.warning(
-                    "Retrieval model returned no tool calls "
-                    "despite available search candidates."
+                    "Retrieval model returned no tool calls | invalid turns=%s",
+                    consecutive_invalid_turns,
                 )
 
                 if consecutive_invalid_turns >= 2:
                     warnings.append(
-                        "Retrieval model repeatedly stopped "
-                        "despite available search queries."
+                        "Retrieval model repeatedly returned "
+                        "no tool calls. Activated deterministic "
+                        "search recovery."
                     )
 
-                    break
+                    fallback_mode = True
 
                 continue
+
+            # ------------------------------------------------
+            # 5.7 Execute model-selected tool calls
+            # ------------------------------------------------
 
             before_attempts = len(session.attempts)
 
@@ -295,6 +486,8 @@ def retrieve_jobs(
                 ):
                     break
 
+                # Reject unknown tools while accounting for
+                # invalid selections against the call budget.
                 if call.get("name") != search_tool.name:
                     session.tool_calls += 1
 
@@ -318,8 +511,11 @@ def retrieve_jobs(
                     )
 
                 except Exception as exc:
-                    # Count validation failures even when
-                    # execution never entered the tool.
+                    # Validation failures may occur before
+                    # entering the actual search tool.
+                    #
+                    # Count those failures without counting
+                    # an already recorded invocation twice.
                     if session.tool_calls == before_calls:
                         session.tool_calls += 1
 
@@ -328,22 +524,58 @@ def retrieve_jobs(
                     )
 
                     logger.warning(
-                        "Search tool failed: %s",
+                        "Search tool execution failed: %s",
                         type(exc).__name__,
                     )
 
-            if len(session.attempts) == before_attempts:
-                consecutive_invalid_turns += 1
+            # ------------------------------------------------
+            # 5.8 Detect invalid or nonproductive selections
+            # ------------------------------------------------
+            #
+            # A rejected tool call does not count as valid
+            # provider execution, even if it creates a
+            # search-attempt record.
 
-            else:
+            new_attempts = session.attempts[before_attempts:]
+
+            valid_attempt_recorded = any(
+                record.status
+                in {
+                    "success",
+                    "empty",
+                    "failed",
+                }
+                for record in new_attempts
+            )
+
+            if valid_attempt_recorded:
                 consecutive_invalid_turns = 0
 
-            if consecutive_invalid_turns >= 3:
-                warnings.append(
-                    "Retrieval stopped after repeated invalid tool selections."
+            else:
+                consecutive_invalid_turns += 1
+
+                logger.warning(
+                    "No valid provider search recorded | invalid turns=%s",
+                    consecutive_invalid_turns,
                 )
 
-                break
+                if consecutive_invalid_turns >= 2:
+                    fallback_mode = True
+
+                    warnings.append(
+                        "Repeated invalid retrieval tool calls. "
+                        "Activated deterministic search recovery."
+                    )
+
+        # ----------------------------------------------------
+        # 6. Collect execution warnings
+        # ----------------------------------------------------
+
+        if fallback_calls:
+            warnings.append(
+                "Deterministic search recovery attempted "
+                f"{fallback_calls} approved queries."
+            )
 
         if session.fatal_error:
             warnings.append(session.fatal_error)
@@ -359,21 +591,47 @@ def retrieve_jobs(
                 "because the retention limit was reached."
             )
 
+        # Record attempts from both the model-driven
+        # and deterministic recovery execution paths.
+        combined_attempts = previous_attempts + [
+            record.model_dump(mode="json") for record in session.attempts
+        ]
+
+        successful_searches = sum(
+            record["status"]
+            in {
+                "success",
+                "empty",
+            }
+            for record in combined_attempts
+        )
+
+        if successful_searches == 0:
+            warnings.append(
+                "No successful provider search has been "
+                "recorded so far. Market demand cannot "
+                "be inferred from this retrieval outcome."
+            )
+
         logger.info(
-            "Retrieval attempt complete | unique=%s | tool calls=%s | duplicates=%s",
+            "Retrieval attempt complete | "
+            "unique=%s | tool calls=%s | "
+            "duplicates=%s | fallback calls=%s",
             len(session.postings),
             session.tool_calls,
             session.duplicates_removed,
+            fallback_calls,
         )
+
+        # ----------------------------------------------------
+        # 7. Return checkpoint-safe graph state
+        # ----------------------------------------------------
 
         return {
             "raw_postings": [
                 posting.model_dump(mode="json") for posting in session.postings
             ],
-            "search_attempts": (
-                previous_attempts
-                + [record.model_dump(mode="json") for record in session.attempts]
-            ),
+            "search_attempts": combined_attempts,
             "tool_calls_used": (previous_calls + session.tool_calls),
             "duplicates_removed": (
                 state.get(
@@ -395,18 +653,37 @@ def retrieve_jobs(
         }
 
 
+# ============================================================
+# RATE-AWARE RELEVANCE FILTERING
+# ============================================================
+
+
 def filter_relevant_jobs(
     state: ScoutState,
     llm: BaseChatModel,
     settings: Settings | None = None,
     controller: InferenceController | None = None,
 ) -> dict:
-    """Classify postings and preserve completed assessments."""
+    """
+    Classify retrieved postings and construct analytical cohorts.
+
+    Guarantees:
+        - Completed assessments are reused.
+        - Failed and pending assessments are not treated
+          as completed semantic decisions.
+        - The inference budget survives search broadening.
+        - The shared controller enforces rate-aware admission.
+        - Occupational and exact-match cohorts remain separate.
+    """
 
     settings = settings or get_settings()
 
     if controller is None:
         controller = InferenceController(settings)
+
+    # --------------------------------------------------------
+    # 1. Restore normalized postings
+    # --------------------------------------------------------
 
     postings = [
         JobPosting.model_validate(record)
@@ -416,14 +693,38 @@ def filter_relevant_jobs(
         )
     ]
 
-    existing_decisions = load_completed_assessments(
-        state.get("relevance_decisions", []),
-        policy_version="2.1",
+    posting_ids = {posting.posting_id for posting in postings}
+
+    # --------------------------------------------------------
+    # 2. Restore compatible completed assessments
+    # --------------------------------------------------------
+    #
+    # Legacy records and unfinished assessments must
+    # not be reused as completed decisions.
+
+    cached_decisions = load_completed_assessments(
+        state.get(
+            "relevance_decisions",
+            [],
+        ),
+        policy_version=RELEVANCE_POLICY_VERSION,
     )
+
+    existing_decisions = {
+        posting_id: decision
+        for posting_id, decision in cached_decisions.items()
+        if posting_id in posting_ids
+    }
 
     pending = [
         posting for posting in postings if posting.posting_id not in existing_decisions
     ]
+
+    # --------------------------------------------------------
+    # 3. Restore cumulative inference budget
+    # --------------------------------------------------------
+    #
+    # Search broadening must not reset model-call accounting.
 
     budget = InferenceBudget(
         max_calls=settings.relevance_max_model_calls,
@@ -441,10 +742,14 @@ def filter_relevant_jobs(
         "completed cache=%s | pending=%s | "
         "remaining model calls=%s",
         len(postings),
-        len(postings) - len(pending),
+        len(existing_decisions),
         len(pending),
         budget.remaining_calls,
     )
+
+    # --------------------------------------------------------
+    # 4. Evaluate unfinished postings
+    # --------------------------------------------------------
 
     if pending:
         decisions = evaluate_relevance(
@@ -454,7 +759,7 @@ def filter_relevant_jobs(
             batch_size=settings.relevance_batch_size,
             max_batch_characters=(settings.relevance_max_batch_characters),
             budget=budget,
-            max_attempts=settings.relevance_max_attempts,
+            max_attempts=(settings.relevance_max_attempts),
             controller=controller,
         )
 
@@ -462,7 +767,21 @@ def filter_relevant_jobs(
             {decision.posting_id: decision for decision in decisions}
         )
 
+    # --------------------------------------------------------
+    # 5. Restore original posting order
+    # --------------------------------------------------------
+
     ordered_decisions = [existing_decisions[posting.posting_id] for posting in postings]
+
+    # --------------------------------------------------------
+    # 6. Construct analytical cohorts
+    # --------------------------------------------------------
+    #
+    # Only completed assessments may contribute confirmed
+    # evidence to the occupational and exact-match cohorts.
+    #
+    # Failed and pending assessments remain visible in
+    # execution statistics and serialized decisions.
 
     cohorts = build_cohorts(
         postings,
@@ -471,36 +790,67 @@ def filter_relevant_jobs(
 
     execution_statistics = assessment_statistics(ordered_decisions)
 
-    incomplete = (
+    incomplete_count = (
         execution_statistics["failed_assessments"]
         + execution_statistics["pending_assessments"]
     )
 
-    warnings = list(state.get("retrieval_warnings", []))
+    # --------------------------------------------------------
+    # 7. Collect relevance execution warnings
+    # --------------------------------------------------------
+
+    warnings = list(
+        state.get(
+            "retrieval_warnings",
+            [],
+        )
+    )
 
     if budget.halted_reason:
         warnings.append(budget.halted_reason)
 
-    if incomplete:
+    if incomplete_count:
         warnings.append(
-            f"{incomplete} postings have incomplete "
-            "relevance assessments. These postings "
-            "must not be interpreted as evidence "
-            "of absent market demand."
+            f"{incomplete_count} postings have incomplete "
+            "relevance assessments. These postings must "
+            "not be interpreted as evidence of absent "
+            "market demand."
         )
 
-    if budget.remaining_calls == 0 and incomplete:
+    if budget.remaining_calls == 0 and incomplete_count > 0:
         warnings.append("Relevance inference budget exhausted.")
 
+    # --------------------------------------------------------
+    # 8. Merge cohort and inference statistics
+    # --------------------------------------------------------
+
+    cohort_statistics = {
+        **cohorts.statistics(),
+        **execution_statistics,
+    }
+
+    inference_statistics = {
+        **budget.as_dict(),
+        **controller.statistics(),
+        **execution_statistics,
+    }
+
     logger.info(
-        "Relevance complete | occupational=%s | "
-        "exact=%s | completed=%s | failed=%s | pending=%s",
+        "Relevance complete | "
+        "occupational=%s | exact=%s | "
+        "completed=%s | failed=%s | pending=%s | "
+        "model calls=%s",
         len(cohorts.occupational),
         len(cohorts.exact),
         execution_statistics["completed_assessments"],
         execution_statistics["failed_assessments"],
         execution_statistics["pending_assessments"],
+        budget.used_calls,
     )
+
+    # --------------------------------------------------------
+    # 9. Return checkpoint-safe graph state
+    # --------------------------------------------------------
 
     return {
         "relevance_decisions": [
@@ -512,17 +862,10 @@ def filter_relevant_jobs(
         "occupational_postings": [
             posting.model_dump(mode="json") for posting in cohorts.occupational
         ],
-        "cohort_statistics": {
-            **cohorts.statistics(),
-            **execution_statistics,
-        },
+        "cohort_statistics": cohort_statistics,
         "relevance_model_calls": budget.used_calls,
-        "relevance_halted_reason": budget.halted_reason,
-        "relevance_inference_statistics": {
-            **budget.as_dict(),
-            **controller.statistics(),
-            **execution_statistics,
-        },
+        "relevance_halted_reason": (budget.halted_reason),
+        "relevance_inference_statistics": (inference_statistics),
         "retrieval_warnings": list(dict.fromkeys(warnings)),
         "status": "filtering",
     }

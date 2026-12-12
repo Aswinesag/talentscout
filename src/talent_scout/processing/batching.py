@@ -1,8 +1,5 @@
 import json
 from collections.abc import Callable, Iterable, Iterator
-from typing import TypeVar
-
-T = TypeVar("T")
 
 
 def payload_size(payload: dict) -> int:
@@ -15,7 +12,7 @@ def payload_size(payload: dict) -> int:
     )
 
 
-def build_batches(
+def build_batches[T](
     items: Iterable[T],
     serializer: Callable[[T], dict],
     max_items: int,
