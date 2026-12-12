@@ -64,6 +64,16 @@ def after_coverage(
     if state.get("retrieval_fatal_error"):
         return "finalize"
 
+    if state.get("relevance_halted_reason"):
+        return "finalize"
+
+    inference = state.get(
+        "relevance_inference_statistics",
+        {},
+    )
+
+    if inference and inference.get("remaining_calls") == 0:
+        return "finalize"
     if state.get("search_retry_count", 0) >= settings.search_max_retries:
         return "finalize"
 

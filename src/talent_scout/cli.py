@@ -83,7 +83,29 @@ def print_retrieval_results(
             indent=2,
         )
     )
+    print_section("ANALYTICAL COHORTS")
 
+    print(
+        json.dumps(
+            result.get(
+                "cohort_statistics",
+                {},
+            ),
+            indent=2,
+        )
+    )
+
+    print_section("RELEVANCE INFERENCE")
+
+    print(
+        json.dumps(
+            result.get(
+                "relevance_inference_statistics",
+                {},
+            ),
+            indent=2,
+        )
+    )
     print_section("RELEVANT POSTING PREVIEW")
 
     postings = result.get(
@@ -139,6 +161,18 @@ def export_retrieval_artifacts(
             "retrieval_statistics",
             {},
         ),
+        "occupational_postings.json": result.get(
+            "occupational_postings",
+            [],
+        ),
+        "cohort_statistics.json": result.get(
+            "cohort_statistics",
+            {},
+        ),
+        "relevance_inference_statistics.json": result.get(
+            "relevance_inference_statistics",
+            {},
+        ),
         "run_notes.json": {
             "thread_id": thread_id,
             "request": result.get("raw_request"),
@@ -158,6 +192,8 @@ def export_retrieval_artifacts(
                 "retrieval_warnings",
                 [],
             ),
+            "relevance_policy_version": "2.1",
+            "relevance_halted_reason": result.get("relevance_halted_reason"),
         },
     }
 

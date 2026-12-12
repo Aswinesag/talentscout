@@ -141,6 +141,65 @@ class Settings(BaseSettings):
         le=10,
     )
 
+    # Phase 2.1: Relevance inference controls
+    relevance_model: str = ""
+
+    relevance_batch_size: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+    )
+
+    relevance_max_batch_characters: int = Field(
+        default=18000,
+        ge=5000,
+        le=60000,
+    )
+
+    relevance_max_model_calls: int = Field(
+        default=80,
+        ge=1,
+        le=500,
+    )
+
+    relevance_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+    )
+
+    # Phase 2.2: Inference reliability
+
+    relevance_tokens_per_minute: int = Field(
+        default=6000,
+        ge=1000,
+        le=8000,
+    )
+
+    relevance_requests_per_minute: int = Field(
+        default=20,
+        ge=1,
+        le=30,
+    )
+
+    relevance_max_wait_seconds: float = Field(
+        default=120.0,
+        ge=0,
+        le=600,
+    )
+
+    relevance_output_token_reserve: int = Field(
+        default=1800,
+        ge=256,
+        le=4000,
+    )
+
+    relevance_schema_token_reserve: int = Field(
+        default=1200,
+        ge=256,
+        le=3000,
+    )
+
     # Persistence
     checkpoint_db_path: str = "artifacts/checkpoints.sqlite"
 

@@ -128,6 +128,54 @@ def finalize_retrieval(
 
     count = statistics["relevant_postings"]
 
+    plan = state["search_plan"]
+
+    if count < plan.target_postings:
+        warnings.append(
+            f"Preferred target of "
+            f"{plan.target_postings} relevant postings "
+            f"was not reached. "
+            f"Collected {count} confirmed exact matches."
+        )
+
+    cohort_statistics = state.get(
+        "cohort_statistics",
+        {},
+    )
+
+    occupational_count = cohort_statistics.get(
+        "occupational_postings",
+        0,
+    )
+
+    if occupational_count > count:
+        warnings.append(
+            f"{occupational_count} occupationally relevant "
+            f"postings were identified, including {count} "
+            "confirmed exact hiring matches. "
+            "These cohorts must be reported separately."
+        )
+
+    if state.get("relevance_halted_reason"):
+        warnings.append(
+            "Relevance inference terminated before all "
+            "semantic assessments could be completed."
+        )
+
+    if statistics["successful_searches"] == 0:
+        warnings.append(
+            "No successful provider search was recorded. "
+            "The absence of retrieved evidence cannot "
+            "establish an absence of market demand."
+        )
+
+    elif statistics["raw_postings_received"] == 0:
+        warnings.append(
+            "Successful provider searches returned zero "
+            "postings within the searched scope. "
+            "This does not establish zero market demand."
+        )
+
     if statistics["coverage"] in {
         "limited",
         "empty",

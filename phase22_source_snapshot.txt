@@ -1,0 +1,2202 @@
+================================================================================
+FILE: src\talent_scout\config.py
+================================================================================
+# ruff: noqa: E402
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import (
+    Field,
+    HttpUrl,
+    SecretStr,
+    model_validator,
+)
+from pydantic_settings import (
+    BaseSettings,
+    SettingsConfigDict,
+)
+
+
+class Settings(BaseSettings):
+    """Centralized, validated TalentScout configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = "TalentScout"
+
+    app_env: Literal[
+        "development",
+        "testing",
+        "production",
+    ] = "development"
+
+    log_level: Literal[
+        "DEBUG",
+        "INFO",
+        "WARNING",
+        "ERROR",
+        "CRITICAL",
+    ] = "INFO"
+
+    # Groq LLM
+    llm_provider: Literal["groq"] = "groq"
+
+    groq_api_key: SecretStr = SecretStr("")
+
+    groq_model: str = "openai/gpt-oss-120b"
+
+    llm_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+    )
+
+    llm_timeout_seconds: int = Field(
+        default=60,
+        ge=5,
+        le=300,
+    )
+
+    # Adzuna
+    adzuna_app_id: SecretStr = SecretStr("")
+    adzuna_app_key: SecretStr = SecretStr("")
+
+    adzuna_base_url: HttpUrl = HttpUrl("https://api.adzuna.com/v1/api")
+
+    # Search
+    search_lookback_days: int = Field(
+        default=30,
+        ge=1,
+        le=90,
+    )
+
+    search_target_postings: int = Field(
+        default=250,
+        ge=1,
+        le=1000,
+    )
+
+    search_min_postings: int = Field(
+        default=50,
+        ge=1,
+    )
+
+    search_max_postings: int = Field(
+        default=400,
+        ge=1,
+        le=1000,
+    )
+
+    search_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=2,
+    )
+
+    search_max_tool_calls: int = Field(
+        default=30,
+        ge=1,
+        le=100,
+    )
+
+    # Human-in-the-loop
+    max_clarification_rounds: int = Field(
+        default=2,
+        ge=1,
+        le=5,
+    )
+
+    enable_plan_approval: bool = False
+
+    # HTTP
+    http_timeout_seconds: int = Field(
+        default=20,
+        ge=1,
+        le=120,
+    )
+
+    http_max_retries: int = Field(
+        default=3,
+        ge=0,
+        le=5,
+    )
+
+    # Analysis
+    batch_size: int = Field(
+        default=25,
+        ge=1,
+        le=200,
+    )
+
+    max_parallel_batches: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+    )
+
+    # Phase 2.1: Relevance inference controls
+    relevance_model: str = ""
+
+    relevance_batch_size: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+    )
+
+    relevance_max_batch_characters: int = Field(
+        default=18000,
+        ge=5000,
+        le=60000,
+    )
+
+    relevance_max_model_calls: int = Field(
+        default=80,
+        ge=1,
+        le=500,
+    )
+
+    relevance_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+    )
+
+    # Persistence
+    checkpoint_db_path: str = "artifacts/checkpoints.sqlite"
+
+    @model_validator(mode="after")
+    def validate_search_limits(self) -> "Settings":
+        if not (
+            self.search_min_postings
+            <= self.search_target_postings
+            <= self.search_max_postings
+        ):
+            raise ValueError(
+                "Search limits must satisfy: minimum <= target <= maximum."
+            )
+
+        return self
+
+    def validate_jobs_credentials(self) -> None:
+        if not self.adzuna_app_id.get_secret_value().strip():
+            raise ValueError("ADZUNA_APP_ID is missing.")
+
+        if not self.adzuna_app_key.get_secret_value().strip():
+            raise ValueError("ADZUNA_APP_KEY is missing.")
+
+    def validate_llm_credentials(self) -> None:
+        if not self.groq_api_key.get_secret_value().strip():
+            raise ValueError("GROQ_API_KEY is missing.")
+
+        if not self.groq_model.strip():
+            raise ValueError("GROQ_MODEL is missing.")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the cached application settings."""
+    return Settings()
+
+
+================================================================================
+FILE: src\talent_scout\providers\llm.py
+================================================================================
+from langchain_groq import ChatGroq
+
+from talent_scout.config import Settings, get_settings
+
+
+def create_llm(
+    settings: Settings | None = None,
+) -> ChatGroq:
+    """Construct the primary reasoning and retrieval model."""
+
+    settings = settings or get_settings()
+    settings.validate_llm_credentials()
+
+    return ChatGroq(
+        model=settings.groq_model,
+        api_key=settings.groq_api_key,
+        temperature=0,
+        max_retries=settings.llm_max_retries,
+        timeout=settings.llm_timeout_seconds,
+    )
+
+
+def create_relevance_llm(
+    settings: Settings | None = None,
+) -> ChatGroq:
+    """Construct the independently configurable relevance model."""
+
+    settings = settings or get_settings()
+    settings.validate_llm_credentials()
+
+    model = settings.relevance_model.strip() or settings.groq_model
+
+    return ChatGroq(
+        model=model,
+        api_key=settings.groq_api_key,
+        temperature=0,
+        max_retries=0,
+        timeout=settings.llm_timeout_seconds,
+    )
+
+
+================================================================================
+FILE: src\talent_scout\processing\relevance.py
+================================================================================
+import json
+import logging
+import time
+
+from groq import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AuthenticationError,
+    PermissionDeniedError,
+    RateLimitError,
+)
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from talent_scout.processing.batching import (
+    build_batches,
+)
+from talent_scout.processing.inference_budget import (
+    InferenceBudget,
+)
+from talent_scout.processing.posting_signals import (
+    detect_ai_training_role,
+    detect_non_vacancy,
+    infer_work_mode,
+)
+from talent_scout.processing.relevance_policy import (
+    POLICY_VERSION,
+    requirement_key,
+    resolve_assessment,
+)
+from talent_scout.prompts.relevance import RELEVANCE_PROMPT
+from talent_scout.schemas.posting import JobPosting
+from talent_scout.schemas.relevance import (
+    ConstraintAssessment,
+    PostingAssessment,
+    PostingAssessmentBatch,
+)
+from talent_scout.schemas.retrieval import RelevanceDecision
+from talent_scout.schemas.search import SearchPlan
+
+logger = logging.getLogger(__name__)
+
+MAX_DESCRIPTION_CHARACTERS = 4000
+
+
+def build_posting_payload(
+    posting: JobPosting,
+) -> dict:
+    description = posting.description
+
+    truncated = len(description) > MAX_DESCRIPTION_CHARACTERS
+
+    if truncated:
+        half = MAX_DESCRIPTION_CHARACTERS // 2
+
+        description = (
+            description[:half] + "\n[OMITTED MIDDLE SECTION]\n" + description[-half:]
+        )
+
+    return {
+        "posting_id": posting.posting_id,
+        "title": posting.title,
+        "company": posting.company,
+        "location": posting.location,
+        "country_code": posting.country_code,
+        "description": description,
+        "description_truncated": truncated,
+        "work_mode": infer_work_mode(
+            posting.title,
+            posting.description,
+        ),
+        "contract_type": posting.contract_type,
+    }
+
+
+def uncertain_decision(
+    posting: JobPosting,
+    reason: str,
+) -> RelevanceDecision:
+    return RelevanceDecision(
+        posting_id=posting.posting_id,
+        verdict="uncertain",
+        occupational_verdict="uncertain",
+        reason=reason,
+        policy_version=POLICY_VERSION,
+    )
+
+
+def normalize_evidence(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def verify_evidence(
+    constraint: ConstraintAssessment,
+    posting: JobPosting,
+) -> ConstraintAssessment:
+    """Downgrade unsupported model assertions."""
+
+    if constraint.status not in {"match", "mismatch"}:
+        return constraint
+
+    evidence = normalize_evidence(constraint.evidence)
+
+    payload = build_posting_payload(posting)
+
+    source_fields = [
+        normalize_evidence(str(value))
+        for key, value in payload.items()
+        if key
+        not in {
+            "posting_id",
+            "description_truncated",
+            "country_code",
+            "work_mode",
+        }
+        and value is not None
+    ]
+
+    if evidence and any(evidence in source for source in source_fields):
+        return constraint
+
+    return ConstraintAssessment(
+        status="unknown",
+        evidence="",
+        reason="Model assertion lacked a verifiable source excerpt.",
+    )
+
+
+def apply_deterministic_checks(
+    assessment: PostingAssessment,
+    posting: JobPosting,
+    plan: SearchPlan,
+) -> PostingAssessment:
+    fields = (
+        "occupation",
+        "geography",
+        "seniority",
+        "work_mode",
+        "active_vacancy",
+    )
+
+    updates = {
+        field: verify_evidence(
+            getattr(assessment, field),
+            posting,
+        )
+        for field in fields
+    }
+
+    requirements = [
+        item.model_copy(
+            update={
+                "assessment": verify_evidence(
+                    item.assessment,
+                    posting,
+                )
+            }
+        )
+        for item in assessment.requirements
+    ]
+
+    updates["requirements"] = requirements
+
+    non_vacancy = detect_non_vacancy(posting.description)
+
+    if non_vacancy:
+        updates["active_vacancy"] = ConstraintAssessment(
+            status="mismatch",
+            evidence=non_vacancy,
+            reason="Posting explicitly describes a non-active vacancy.",
+        )
+
+    if not plan.seniority:
+        updates["seniority"] = ConstraintAssessment(
+            status="not_applicable",
+            evidence="",
+            reason="Seniority was not specified.",
+        )
+
+    if not plan.work_mode:
+        updates["work_mode"] = ConstraintAssessment(
+            status="not_applicable",
+            evidence="",
+            reason="Work mode was not specified.",
+        )
+
+    return assessment.model_copy(update=updates)
+
+
+def deterministic_rejection(
+    posting: JobPosting,
+    plan: SearchPlan,
+) -> RelevanceDecision | None:
+    """Reject only strongly supported contradictions."""
+
+    non_vacancy = detect_non_vacancy(posting.description)
+
+    if non_vacancy:
+        return RelevanceDecision(
+            posting_id=posting.posting_id,
+            verdict="irrelevant",
+            occupational_verdict="irrelevant",
+            reason=f"Not an active vacancy: {non_vacancy}",
+            policy_version=POLICY_VERSION,
+        )
+
+    training_signal = detect_ai_training_role(posting.title)
+
+    requested_role = plan.primary_title.casefold()
+
+    engineering_request = any(
+        term in requested_role
+        for term in (
+            "software engineer",
+            "software developer",
+            "backend engineer",
+            "backend developer",
+            "frontend engineer",
+            "frontend developer",
+            "full stack developer",
+            "full-stack developer",
+            "programmer",
+        )
+    )
+
+    training_request = any(
+        term in requested_role
+        for term in (
+            "trainer",
+            "training",
+            "annotator",
+            "evaluator",
+        )
+    )
+
+    if training_signal and engineering_request and not training_request:
+        return RelevanceDecision(
+            posting_id=posting.posting_id,
+            verdict="irrelevant",
+            occupational_verdict="irrelevant",
+            reason=(
+                f"Advertised occupation is AI training or evaluation: {training_signal}"
+            ),
+            policy_version=POLICY_VERSION,
+        )
+
+    return None
+
+
+def validate_batch(
+    result: PostingAssessmentBatch,
+    postings: list[JobPosting],
+    plan: SearchPlan,
+) -> None:
+    if not isinstance(result, PostingAssessmentBatch):
+        raise TypeError("Unexpected relevance output type.")
+
+    expected_ids = {posting.posting_id for posting in postings}
+
+    returned_ids = [item.posting_id for item in result.assessments]
+
+    if set(returned_ids) != expected_ids or len(returned_ids) != len(expected_ids):
+        raise ValueError("Missing, duplicate or unexpected posting IDs.")
+
+    expected_requirements = {
+        requirement_key(requirement) for requirement in plan.details
+    }
+
+    for assessment in result.assessments:
+        returned = [
+            requirement_key(item.requirement) for item in assessment.requirements
+        ]
+
+        if set(returned) != expected_requirements or len(returned) != len(
+            expected_requirements
+        ):
+            raise ValueError("Invalid additional requirement assessments.")
+
+
+def retry_delay(
+    exc: Exception,
+    attempt: int,
+) -> float:
+    """Calculate a bounded provider retry delay."""
+
+    response = getattr(exc, "response", None)
+
+    if response is not None:
+        retry_after = response.headers.get("retry-after")
+
+        if retry_after:
+            try:
+                return min(
+                    60.0,
+                    max(0.0, float(retry_after)),
+                )
+            except ValueError:
+                pass
+
+    return min(
+        30.0,
+        2.0**attempt,
+    )
+
+
+def unresolved_batch(
+    postings: list[JobPosting],
+    reason: str,
+) -> list[RelevanceDecision]:
+    return [
+        uncertain_decision(
+            posting,
+            reason,
+        )
+        for posting in postings
+    ]
+
+
+def evaluate_batch(
+    postings: list[JobPosting],
+    plan: SearchPlan,
+    llm: BaseChatModel,
+    budget: InferenceBudget | None = None,
+    max_attempts: int = 2,
+) -> list[RelevanceDecision]:
+    if not postings:
+        return []
+
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be positive.")
+
+    if budget is None:
+        budget = InferenceBudget(max_calls=80)
+
+    if not budget.available:
+        return unresolved_batch(
+            postings,
+            budget.halted_reason or "Relevance inference budget exhausted.",
+        )
+
+    payload = {
+        "search_plan": plan.model_dump(mode="json"),
+        "postings": [build_posting_payload(posting) for posting in postings],
+    }
+
+    messages = [
+        SystemMessage(content=RELEVANCE_PROMPT),
+        HumanMessage(
+            content=json.dumps(
+                payload,
+                ensure_ascii=False,
+            )
+        ),
+    ]
+
+    structured_model = llm.with_structured_output(
+        PostingAssessmentBatch,
+        method="json_schema",
+    )
+
+    recoverable_output_failure = False
+
+    for attempt in range(max_attempts):
+        if not budget.available:
+            break
+
+        budget.consume()
+
+        try:
+            result = structured_model.invoke(messages)
+
+            validate_batch(
+                result,
+                postings,
+                plan,
+            )
+
+            assessments = {item.posting_id: item for item in result.assessments}
+
+            decisions = []
+
+            for posting in postings:
+                assessment = apply_deterministic_checks(
+                    assessments[posting.posting_id],
+                    posting,
+                    plan,
+                )
+
+                decisions.append(
+                    resolve_assessment(
+                        assessment,
+                        plan,
+                    )
+                )
+
+            return decisions
+
+        except (
+            AuthenticationError,
+            PermissionDeniedError,
+        ) as exc:
+            budget.halt("Relevance provider authentication or permission failure.")
+
+            logger.error(
+                "Relevance inference halted: %s",
+                type(exc).__name__,
+            )
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+            )
+
+        except RateLimitError as exc:
+            logger.warning(
+                "Relevance provider rate limited request %s/%s",
+                attempt + 1,
+                max_attempts,
+            )
+
+            if attempt + 1 < max_attempts and budget.available:
+                time.sleep(
+                    retry_delay(
+                        exc,
+                        attempt,
+                    )
+                )
+                continue
+
+            budget.halt(
+                "Relevance provider rate limit persisted after bounded retries."
+            )
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+            )
+
+        except (
+            APIConnectionError,
+            APITimeoutError,
+        ) as exc:
+            logger.warning(
+                "Relevance connection failure: %s",
+                type(exc).__name__,
+            )
+
+            if attempt + 1 < max_attempts and budget.available:
+                time.sleep(
+                    retry_delay(
+                        exc,
+                        attempt,
+                    )
+                )
+                continue
+
+            budget.halt("Relevance provider remained unreachable after retries.")
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+            )
+
+        except APIStatusError as exc:
+            status = exc.status_code
+
+            if status >= 500:
+                if attempt + 1 < max_attempts and budget.available:
+                    time.sleep(
+                        retry_delay(
+                            exc,
+                            attempt,
+                        )
+                    )
+                    continue
+
+                budget.halt("Relevance provider server failure.")
+
+                return unresolved_batch(
+                    postings,
+                    budget.halted_reason,
+                )
+
+            # A rejected structured request can sometimes
+            # be recovered using a smaller batch.
+            if status in {400, 413, 422}:
+                recoverable_output_failure = True
+
+                logger.warning(
+                    "Structured relevance request rejected: HTTP %s",
+                    status,
+                )
+
+                break
+
+            budget.halt(f"Relevance provider rejected the request: HTTP {status}.")
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+            )
+
+        except Exception as exc:
+            recoverable_output_failure = True
+
+            logger.warning(
+                "Relevance validation attempt %s failed: %s",
+                attempt + 1,
+                type(exc).__name__,
+            )
+
+    if recoverable_output_failure and len(postings) > 1 and budget.available:
+        midpoint = len(postings) // 2
+
+        return evaluate_batch(
+            postings=postings[:midpoint],
+            plan=plan,
+            llm=llm,
+            budget=budget,
+            max_attempts=max_attempts,
+        ) + evaluate_batch(
+            postings=postings[midpoint:],
+            plan=plan,
+            llm=llm,
+            budget=budget,
+            max_attempts=max_attempts,
+        )
+
+    return unresolved_batch(
+        postings,
+        budget.halted_reason
+        or ("Relevance could not be verified within the allocated inference budget."),
+    )
+
+
+def evaluate_relevance(
+    postings: list[JobPosting],
+    plan: SearchPlan,
+    llm: BaseChatModel,
+    batch_size: int = 5,
+    max_batch_characters: int = 18000,
+    budget: InferenceBudget | None = None,
+    max_attempts: int = 2,
+) -> list[RelevanceDecision]:
+    if budget is None:
+        budget = InferenceBudget(max_calls=80)
+
+    decisions: dict[
+        str,
+        RelevanceDecision,
+    ] = {}
+
+    pending: list[JobPosting] = []
+
+    for posting in postings:
+        rejection = deterministic_rejection(
+            posting,
+            plan,
+        )
+
+        if rejection is not None:
+            decisions[posting.posting_id] = rejection
+
+        else:
+            pending.append(posting)
+
+    logger.info(
+        "Deterministic prefilter rejected %s/%s postings",
+        len(decisions),
+        len(postings),
+    )
+
+    batches = build_batches(
+        items=pending,
+        serializer=build_posting_payload,
+        max_items=batch_size,
+        max_characters=max_batch_characters,
+    )
+
+    for index, batch in enumerate(
+        batches,
+        start=1,
+    ):
+        logger.info(
+            "Relevance batch %s | size=%s | model calls=%s/%s",
+            index,
+            len(batch),
+            budget.used_calls,
+            budget.max_calls,
+        )
+
+        if budget.available:
+            results = evaluate_batch(
+                postings=batch,
+                plan=plan,
+                llm=llm,
+                budget=budget,
+                max_attempts=max_attempts,
+            )
+
+        else:
+            results = unresolved_batch(
+                batch,
+                budget.halted_reason or "Inference budget exhausted.",
+            )
+
+        decisions.update({decision.posting_id: decision for decision in results})
+
+    return [decisions[posting.posting_id] for posting in postings]
+
+
+================================================================================
+FILE: src\talent_scout\processing\inference_budget.py
+================================================================================
+from dataclasses import dataclass
+
+
+class InferenceBudgetExhausted(RuntimeError):
+    """The allocated model invocation budget is exhausted."""
+
+
+@dataclass(slots=True)
+class InferenceBudget:
+    max_calls: int
+    used_calls: int = 0
+    halted_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_calls < 1:
+            raise ValueError("Inference budget must be positive.")
+
+        if not 0 <= self.used_calls <= self.max_calls:
+            raise ValueError("Invalid initial inference usage.")
+
+    @property
+    def remaining_calls(self) -> int:
+        return max(
+            0,
+            self.max_calls - self.used_calls,
+        )
+
+    @property
+    def available(self) -> bool:
+        return self.remaining_calls > 0 and self.halted_reason is None
+
+    def consume(self) -> None:
+        if not self.available:
+            raise InferenceBudgetExhausted(
+                self.halted_reason or "Inference budget exhausted."
+            )
+
+        self.used_calls += 1
+
+    def halt(self, reason: str) -> None:
+        self.halted_reason = reason
+
+    def as_dict(self) -> dict:
+        return {
+            "max_calls": self.max_calls,
+            "used_calls": self.used_calls,
+            "remaining_calls": self.remaining_calls,
+            "halted_reason": self.halted_reason,
+        }
+
+
+================================================================================
+FILE: src\talent_scout\graph\nodes\retrieval.py
+================================================================================
+import json
+import logging
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    SystemMessage,
+)
+
+from talent_scout.config import Settings, get_settings
+from talent_scout.graph.state import ScoutState
+from talent_scout.processing.cohorts import build_cohorts
+from talent_scout.processing.inference_budget import (
+    InferenceBudget,
+)
+from talent_scout.processing.query_scheduler import (
+    build_query_candidates,
+    executed_query_keys,
+)
+from talent_scout.processing.relevance import (
+    evaluate_relevance,
+)
+from talent_scout.prompts.retrieval import RETRIEVAL_PROMPT
+from talent_scout.providers.adzuna import AdzunaClient
+from talent_scout.schemas.posting import JobPosting
+from talent_scout.schemas.retrieval import RelevanceDecision
+from talent_scout.tools.jobs_search import (
+    RetrievalSession,
+    create_search_tool,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def initialize_retrieval(
+    state: ScoutState,
+) -> dict:
+    """Initialize retrieval and inference accounting."""
+
+    plan = state["search_plan"]
+
+    return {
+        "search_retry_count": 0,
+        "active_lookback_days": plan.lookback_days,
+        "tool_calls_used": 0,
+        "retrieval_fatal_error": None,
+        "retrieval_warnings": [],
+        "raw_postings": [],
+        "relevant_postings": [],
+        "occupational_postings": [],
+        "relevance_decisions": [],
+        "search_attempts": [],
+        "duplicates_removed": 0,
+        "postings_dropped_due_to_cap": 0,
+        "retrieval_statistics": {},
+        "cohort_statistics": {},
+        "relevance_model_calls": 0,
+        "relevance_halted_reason": None,
+        "relevance_inference_statistics": {},
+        "status": "retrieving",
+    }
+
+
+def retrieve_jobs(
+    state: ScoutState,
+    llm: BaseChatModel,
+    settings: Settings,
+) -> dict:
+    """Retrieve real postings using bounded model-driven tools."""
+
+    plan = state["search_plan"]
+
+    attempt = state.get(
+        "search_retry_count",
+        0,
+    )
+
+    existing_postings = [
+        JobPosting.model_validate(record)
+        for record in state.get(
+            "raw_postings",
+            [],
+        )
+    ]
+
+    warnings = list(
+        state.get(
+            "retrieval_warnings",
+            [],
+        )
+    )
+
+    previous_calls = state.get(
+        "tool_calls_used",
+        0,
+    )
+
+    previous_attempts = list(
+        state.get(
+            "search_attempts",
+            [],
+        )
+    )
+
+    remaining_total = max(
+        0,
+        settings.search_max_tool_calls - previous_calls,
+    )
+
+    # Reserve part of the global search budget for
+    # subsequent broadening attempts.
+    if attempt >= settings.search_max_retries:
+        attempt_budget = remaining_total
+
+    elif attempt == 0:
+        attempt_budget = max(
+            1,
+            settings.search_max_tool_calls // 2,
+        )
+
+    elif attempt == 1:
+        attempt_budget = max(
+            1,
+            settings.search_max_tool_calls // 3,
+        )
+
+    else:
+        attempt_budget = remaining_total
+
+    attempt_budget = min(
+        attempt_budget,
+        remaining_total,
+    )
+
+    if attempt_budget <= 0:
+        warnings.append("Total retrieval tool-call budget exhausted.")
+
+        return {
+            "retrieval_warnings": list(dict.fromkeys(warnings)),
+            "status": "filtering",
+        }
+
+    logger.info(
+        "Retrieval attempt %s | lookback=%s days | "
+        "tool budget=%s | previous unique postings=%s",
+        attempt,
+        state["active_lookback_days"],
+        attempt_budget,
+        len(existing_postings),
+    )
+
+    with AdzunaClient(settings) as client:
+        session = RetrievalSession(
+            plan=plan,
+            client=client,
+            attempt=attempt,
+            lookback_days=state["active_lookback_days"],
+            max_tool_calls=attempt_budget,
+            max_postings=settings.search_max_postings,
+            postings=existing_postings,
+            previous_attempts=previous_attempts,
+            executed_queries=executed_query_keys(previous_attempts),
+        )
+
+        search_tool = create_search_tool(session)
+
+        agent = llm.bind_tools([search_tool])
+
+        # The raw collection target is intentionally larger
+        # than the minimum required exact-match cohort.
+        collection_target = min(
+            settings.search_max_postings,
+            len(existing_postings)
+            + max(
+                plan.target_postings,
+                plan.minimum_postings * 3,
+            ),
+        )
+
+        max_model_turns = attempt_budget + 3
+
+        consecutive_invalid_turns = 0
+
+        for _ in range(max_model_turns):
+            if (
+                session.remaining_calls <= 0
+                or session.fatal_error
+                or len(session.postings) >= settings.search_max_postings
+            ):
+                break
+
+            history = previous_attempts + [
+                record.model_dump(mode="json") for record in session.attempts
+            ]
+
+            candidates = build_query_candidates(
+                plan=plan,
+                history=history,
+                lookback_days=session.lookback_days,
+            )
+
+            if not candidates:
+                logger.info("No additional eligible search queries.")
+
+                break
+
+            unused_titles = [
+                candidate for candidate in candidates if candidate.priority == 0
+            ]
+
+            if len(session.postings) >= collection_target and not unused_titles:
+                logger.info("Raw collection target reached.")
+
+                break
+
+            context = {
+                "search_plan": plan.model_dump(mode="json"),
+                "active_lookback_days": (session.lookback_days),
+                "attempt": attempt,
+                "remaining_tool_calls": (session.remaining_calls),
+                "unique_postings": len(session.postings),
+                "collection_target": (collection_target),
+                "available_queries": [candidate.as_dict() for candidate in candidates],
+                "search_history": history,
+                "instruction": (
+                    "Select one available query and execute search_jobs now."
+                ),
+            }
+
+            # Use compact fresh context instead of retaining
+            # an increasingly large tool-call transcript.
+            messages = [
+                SystemMessage(content=RETRIEVAL_PROMPT),
+                HumanMessage(
+                    content=json.dumps(
+                        context,
+                        ensure_ascii=False,
+                    )
+                ),
+            ]
+
+            try:
+                response = agent.invoke(messages)
+
+            except Exception as exc:
+                warnings.append(f"Retrieval model failed: {type(exc).__name__}.")
+
+                logger.warning(
+                    "Retrieval model failed: %s",
+                    type(exc).__name__,
+                )
+
+                break
+
+            if not isinstance(
+                response,
+                AIMessage,
+            ):
+                warnings.append("Unexpected retrieval model response.")
+
+                break
+
+            if not response.tool_calls:
+                consecutive_invalid_turns += 1
+
+                logger.warning(
+                    "Retrieval model returned no tool calls "
+                    "despite available search candidates."
+                )
+
+                if consecutive_invalid_turns >= 2:
+                    warnings.append(
+                        "Retrieval model repeatedly stopped "
+                        "despite available search queries."
+                    )
+
+                    break
+
+                continue
+
+            before_attempts = len(session.attempts)
+
+            for call in response.tool_calls:
+                if (
+                    session.remaining_calls <= 0
+                    or session.fatal_error
+                    or len(session.postings) >= settings.search_max_postings
+                ):
+                    break
+
+                if call.get("name") != search_tool.name:
+                    session.tool_calls += 1
+
+                    logger.warning("Rejected unknown retrieval tool.")
+
+                    continue
+
+                before_calls = session.tool_calls
+
+                try:
+                    output = search_tool.invoke(call.get("args", {}))
+
+                    result = json.loads(output)
+
+                    logger.info(
+                        "Search tool | status=%s | title=%s | page=%s | new=%s",
+                        result.get("status"),
+                        result.get("title"),
+                        result.get("page"),
+                        result.get("new_unique_count"),
+                    )
+
+                except Exception as exc:
+                    # Count validation failures even when
+                    # execution never entered the tool.
+                    if session.tool_calls == before_calls:
+                        session.tool_calls += 1
+
+                    warnings.append(
+                        f"Search tool execution failed: {type(exc).__name__}."
+                    )
+
+                    logger.warning(
+                        "Search tool failed: %s",
+                        type(exc).__name__,
+                    )
+
+            if len(session.attempts) == before_attempts:
+                consecutive_invalid_turns += 1
+
+            else:
+                consecutive_invalid_turns = 0
+
+            if consecutive_invalid_turns >= 3:
+                warnings.append(
+                    "Retrieval stopped after repeated invalid tool selections."
+                )
+
+                break
+
+        if session.fatal_error:
+            warnings.append(session.fatal_error)
+
+        if session.remaining_calls == 0:
+            warnings.append(
+                f"Search attempt {attempt} exhausted its allocated tool-call budget."
+            )
+
+        if session.dropped_due_to_cap:
+            warnings.append(
+                "Additional unique postings were discarded "
+                "because the retention limit was reached."
+            )
+
+        logger.info(
+            "Retrieval attempt complete | unique=%s | tool calls=%s | duplicates=%s",
+            len(session.postings),
+            session.tool_calls,
+            session.duplicates_removed,
+        )
+
+        return {
+            "raw_postings": [
+                posting.model_dump(mode="json") for posting in session.postings
+            ],
+            "search_attempts": (
+                previous_attempts
+                + [record.model_dump(mode="json") for record in session.attempts]
+            ),
+            "tool_calls_used": (previous_calls + session.tool_calls),
+            "duplicates_removed": (
+                state.get(
+                    "duplicates_removed",
+                    0,
+                )
+                + session.duplicates_removed
+            ),
+            "postings_dropped_due_to_cap": (
+                state.get(
+                    "postings_dropped_due_to_cap",
+                    0,
+                )
+                + session.dropped_due_to_cap
+            ),
+            "retrieval_fatal_error": (session.fatal_error),
+            "retrieval_warnings": list(dict.fromkeys(warnings)),
+            "status": "filtering",
+        }
+
+
+def filter_relevant_jobs(
+    state: ScoutState,
+    llm: BaseChatModel,
+    settings: Settings | None = None,
+) -> dict:
+    """Classify postings and construct analytical cohorts."""
+
+    settings = settings or get_settings()
+
+    postings = [
+        JobPosting.model_validate(record)
+        for record in state.get(
+            "raw_postings",
+            [],
+        )
+    ]
+
+    # Reuse decisions from the current policy version.
+    # Older decisions must be reassessed.
+    existing_decisions = {
+        record["posting_id"]: (RelevanceDecision.model_validate(record))
+        for record in state.get(
+            "relevance_decisions",
+            [],
+        )
+        if record.get("policy_version") == "2.1"
+    }
+
+    pending = [
+        posting for posting in postings if posting.posting_id not in existing_decisions
+    ]
+
+    # Restore the inference budget from graph state.
+    # Search broadening does not reset this budget.
+    budget = InferenceBudget(
+        max_calls=(settings.relevance_max_model_calls),
+        used_calls=state.get(
+            "relevance_model_calls",
+            0,
+        ),
+        halted_reason=state.get("relevance_halted_reason"),
+    )
+
+    logger.info(
+        "Relevance filtering | total=%s | "
+        "cached=%s | pending=%s | "
+        "remaining model calls=%s",
+        len(postings),
+        len(postings) - len(pending),
+        len(pending),
+        budget.remaining_calls,
+    )
+
+    if pending:
+        decisions = evaluate_relevance(
+            postings=pending,
+            plan=state["search_plan"],
+            llm=llm,
+            batch_size=(settings.relevance_batch_size),
+            max_batch_characters=(settings.relevance_max_batch_characters),
+            budget=budget,
+            max_attempts=(settings.relevance_max_attempts),
+        )
+
+        existing_decisions.update(
+            {decision.posting_id: decision for decision in decisions}
+        )
+
+    ordered_decisions = [
+        existing_decisions[posting.posting_id]
+        for posting in postings
+        if posting.posting_id in existing_decisions
+    ]
+
+    cohorts = build_cohorts(
+        postings,
+        ordered_decisions,
+    )
+
+    warnings = list(
+        state.get(
+            "retrieval_warnings",
+            [],
+        )
+    )
+
+    if budget.halted_reason:
+        warnings.append(budget.halted_reason)
+
+    elif budget.remaining_calls == 0:
+        warnings.append("Relevance inference budget exhausted.")
+
+    logger.info(
+        "Relevance complete | occupational=%s | "
+        "exact=%s | uncertain=%s | excluded=%s | "
+        "unique=%s | model calls=%s",
+        len(cohorts.occupational),
+        len(cohorts.exact),
+        len(cohorts.uncertain),
+        len(cohorts.excluded),
+        len(postings),
+        budget.used_calls,
+    )
+
+    return {
+        "relevance_decisions": [
+            decision.model_dump(mode="json") for decision in ordered_decisions
+        ],
+        "relevant_postings": [
+            posting.model_dump(mode="json") for posting in cohorts.exact
+        ],
+        "occupational_postings": [
+            posting.model_dump(mode="json") for posting in cohorts.occupational
+        ],
+        "cohort_statistics": (cohorts.statistics()),
+        "relevance_model_calls": (budget.used_calls),
+        "relevance_halted_reason": (budget.halted_reason),
+        "relevance_inference_statistics": (budget.as_dict()),
+        "retrieval_warnings": list(dict.fromkeys(warnings)),
+        "status": "filtering",
+    }
+
+
+================================================================================
+FILE: src\talent_scout\graph\nodes\coverage.py
+================================================================================
+import logging
+
+from talent_scout.config import Settings
+from talent_scout.graph.state import ScoutState
+from talent_scout.schemas.retrieval import (
+    RetrievalStatistics,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def assess_coverage(
+    state: ScoutState,
+) -> dict:
+    plan = state["search_plan"]
+
+    raw_postings = state.get("raw_postings", [])
+    relevant_postings = state.get(
+        "relevant_postings",
+        [],
+    )
+
+    decisions = state.get(
+        "relevance_decisions",
+        [],
+    )
+
+    attempts = state.get("search_attempts", [])
+
+    relevant_count = len(relevant_postings)
+
+    if relevant_count >= plan.target_postings:
+        coverage = "target_met"
+    elif relevant_count >= plan.minimum_postings:
+        coverage = "sufficient"
+    elif relevant_count > 0:
+        coverage = "limited"
+    else:
+        coverage = "empty"
+
+    statistics = RetrievalStatistics(
+        tool_calls=state.get("tool_calls_used", 0),
+        successful_searches=sum(
+            record["status"] in {"success", "empty"} for record in attempts
+        ),
+        failed_searches=sum(record["status"] == "failed" for record in attempts),
+        raw_postings_received=sum(record["received_count"] for record in attempts),
+        normalized_postings=sum(record["normalized_count"] for record in attempts),
+        duplicates_removed=state.get(
+            "duplicates_removed",
+            0,
+        ),
+        unique_postings=len(raw_postings),
+        relevant_postings=relevant_count,
+        irrelevant_postings=sum(
+            record["verdict"] == "irrelevant" for record in decisions
+        ),
+        uncertain_postings=sum(
+            record["verdict"] == "uncertain" for record in decisions
+        ),
+        broadening_attempts=state.get(
+            "search_retry_count",
+            0,
+        ),
+        coverage=coverage,
+    )
+
+    logger.info(
+        "Coverage=%s | relevant=%s | target=%s | minimum=%s",
+        coverage,
+        relevant_count,
+        plan.target_postings,
+        plan.minimum_postings,
+    )
+
+    return {
+        "retrieval_statistics": (statistics.model_dump(mode="json")),
+    }
+
+
+def broaden_search(
+    state: ScoutState,
+    settings: Settings,
+) -> dict:
+    retry_count = state.get(
+        "search_retry_count",
+        0,
+    )
+
+    if retry_count >= settings.search_max_retries:
+        raise RuntimeError("Search broadening limit exceeded.")
+
+    previous_lookback = state["active_lookback_days"]
+
+    next_lookback = min(
+        previous_lookback + 30,
+        90,
+    )
+
+    warnings = list(state.get("retrieval_warnings", []))
+
+    warnings.append(
+        "Insufficient relevant postings. "
+        f"Expanded lookback from {previous_lookback} "
+        f"to {next_lookback} days."
+    )
+
+    logger.info(
+        "Broadening search: attempt %s, lookback=%s",
+        retry_count + 1,
+        next_lookback,
+    )
+
+    return {
+        "search_retry_count": retry_count + 1,
+        "active_lookback_days": next_lookback,
+        "retrieval_warnings": warnings,
+        "status": "broadening",
+    }
+
+
+def finalize_retrieval(
+    state: ScoutState,
+) -> dict:
+    statistics = state["retrieval_statistics"]
+
+    warnings = list(state.get("retrieval_warnings", []))
+
+    count = statistics["relevant_postings"]
+
+    plan = state["search_plan"]
+
+    if count < plan.target_postings:
+        warnings.append(
+            f"Preferred target of "
+            f"{plan.target_postings} relevant postings "
+            f"was not reached. "
+            f"Collected {count} confirmed exact matches."
+        )
+
+    cohort_statistics = state.get(
+        "cohort_statistics",
+        {},
+    )
+
+    occupational_count = cohort_statistics.get(
+        "occupational_postings",
+        0,
+    )
+
+    if occupational_count > count:
+        warnings.append(
+            f"{occupational_count} occupationally relevant "
+            f"postings were identified, including {count} "
+            "confirmed exact hiring matches. "
+            "These cohorts must be reported separately."
+        )
+
+    if state.get("relevance_halted_reason"):
+        warnings.append(
+            "Relevance inference terminated before all "
+            "semantic assessments could be completed."
+        )
+
+    if statistics["successful_searches"] == 0:
+        warnings.append(
+            "No successful provider search was recorded. "
+            "The absence of retrieved evidence cannot "
+            "establish an absence of market demand."
+        )
+
+    elif statistics["raw_postings_received"] == 0:
+        warnings.append(
+            "Successful provider searches returned zero "
+            "postings within the searched scope. "
+            "This does not establish zero market demand."
+        )
+
+    if statistics["coverage"] in {
+        "limited",
+        "empty",
+    }:
+        warnings.append(
+            f"Only {count} confirmed relevant postings "
+            "were available. Subsequent market analysis "
+            "must disclose the limited evidence."
+        )
+
+    uncertain = statistics["uncertain_postings"]
+
+    if uncertain:
+        warnings.append(
+            f"{uncertain} postings were excluded from "
+            "the confirmed sample because relevance "
+            "could not be established."
+        )
+
+    if statistics["failed_searches"]:
+        warnings.append(
+            "One or more provider requests failed. "
+            "Retrieved evidence may be incomplete."
+        )
+
+    if statistics["successful_searches"] == 0 and statistics["failed_searches"] > 0:
+        warnings.append(
+            "No provider search completed successfully. "
+            "This must not be interpreted as zero "
+            "market demand."
+        )
+
+    status = (
+        "retrieval_complete"
+        if statistics["coverage"]
+        in {
+            "target_met",
+            "sufficient",
+        }
+        else "retrieval_limited"
+    )
+
+    return {
+        "status": status,
+        "retrieval_warnings": list(dict.fromkeys(warnings)),
+    }
+
+
+================================================================================
+FILE: src\talent_scout\graph\routing.py
+================================================================================
+from typing import Literal
+
+from talent_scout.config import Settings
+from talent_scout.graph.state import ScoutState
+
+AssessmentRoute = Literal[
+    "clarify",
+    "plan",
+    "unresolved",
+    "end",
+]
+
+ClarificationRoute = Literal[
+    "assess",
+    "end",
+]
+
+CoverageRoute = Literal[
+    "broaden",
+    "finalize",
+]
+
+
+def after_assessment(
+    state: ScoutState,
+    max_rounds: int,
+) -> AssessmentRoute:
+    if state.get("status") == "failed":
+        return "end"
+
+    if not state.get("clarification_questions"):
+        return "plan"
+
+    if state.get("clarification_rounds", 0) >= max_rounds:
+        return "unresolved"
+
+    return "clarify"
+
+
+def after_clarification(
+    state: ScoutState,
+) -> ClarificationRoute:
+    if state.get("status") in {
+        "needs_input",
+        "failed",
+    }:
+        return "end"
+
+    return "assess"
+
+
+def after_coverage(
+    state: ScoutState,
+    settings: Settings,
+) -> CoverageRoute:
+    statistics = state["retrieval_statistics"]
+
+    if statistics["coverage"] in {
+        "target_met",
+        "sufficient",
+    }:
+        return "finalize"
+
+    if state.get("retrieval_fatal_error"):
+        return "finalize"
+
+    if state.get("relevance_halted_reason"):
+        return "finalize"
+
+    inference = state.get(
+        "relevance_inference_statistics",
+        {},
+    )
+
+    if inference and inference.get("remaining_calls") == 0:
+        return "finalize"
+    if state.get("search_retry_count", 0) >= settings.search_max_retries:
+        return "finalize"
+
+    if state.get("tool_calls_used", 0) >= settings.search_max_tool_calls:
+        return "finalize"
+
+    if len(state.get("raw_postings", [])) >= settings.search_max_postings:
+        return "finalize"
+
+    if state.get("active_lookback_days", 30) >= 90:
+        return "finalize"
+
+    return "broaden"
+
+
+================================================================================
+FILE: src\talent_scout\graph\state.py
+================================================================================
+from typing import Literal, TypedDict
+
+from talent_scout.schemas.clarification import (
+    ClarificationRound,
+)
+from talent_scout.schemas.request import HiringRequest
+from talent_scout.schemas.search import SearchPlan
+
+AgentStatus = Literal[
+    "intake",
+    "clarifying",
+    "ready",
+    "needs_input",
+    "retrieving",
+    "filtering",
+    "broadening",
+    "retrieval_complete",
+    "retrieval_limited",
+    "failed",
+]
+
+
+class ScoutState(TypedDict, total=False):
+    # Phase 1: Intake and planning
+    raw_request: str
+    hiring_request: HiringRequest
+
+    clarification_questions: list[str]
+    clarification_history: list[ClarificationRound]
+    clarification_rounds: int
+
+    assumptions: list[str]
+    search_plan: SearchPlan
+
+    errors: list[str]
+    status: AgentStatus
+
+    # Phase 2: Retrieval control
+    search_retry_count: int
+    active_lookback_days: int
+    tool_calls_used: int
+
+    retrieval_fatal_error: str | None
+    retrieval_warnings: list[str]
+
+    # Phase 2.1: Analytical cohorts
+    occupational_postings: list[dict]
+    cohort_statistics: dict
+
+    # Phase 2.1: Inference accounting
+    relevance_model_calls: int
+    relevance_halted_reason: str | None
+    relevance_inference_statistics: dict
+
+    # Checkpoint-safe serialized records.
+    raw_postings: list[dict]
+    relevant_postings: list[dict]
+    relevance_decisions: list[dict]
+
+    search_attempts: list[dict]
+
+    # Retrieval statistics
+    duplicates_removed: int
+    postings_dropped_due_to_cap: int
+    retrieval_statistics: dict
+
+
+================================================================================
+FILE: src\talent_scout\schemas\retrieval.py
+================================================================================
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from talent_scout.schemas.relevance import PostingAssessment
+
+
+class SearchQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    location: str = Field(min_length=1, max_length=200)
+    country_code: str = Field(pattern=r"^[a-z]{2}$")
+
+    page: int = Field(default=1, ge=1, le=100)
+    lookback_days: int = Field(ge=1, le=90)
+
+    results_per_page: int = Field(
+        default=50,
+        ge=1,
+        le=50,
+    )
+
+
+class SearchAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt: int = Field(ge=0)
+
+    title: str
+    location: str
+    country_code: str
+
+    page: int
+    lookback_days: int
+
+    provider_count: int | None = None
+
+    received_count: int = 0
+    normalized_count: int = 0
+    new_unique_count: int = 0
+
+    status: Literal[
+        "success",
+        "empty",
+        "failed",
+        "rejected",
+    ]
+
+    error: str | None = None
+
+
+class RelevanceDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    posting_id: str
+
+    verdict: Literal[
+        "relevant",
+        "irrelevant",
+        "uncertain",
+    ]
+
+    reason: str
+
+    occupational_verdict: Literal[
+        "relevant",
+        "irrelevant",
+        "uncertain",
+    ] = "uncertain"
+
+    assessment: PostingAssessment | None = None
+
+    policy_version: str = "legacy"
+
+
+class RelevanceBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decisions: list[RelevanceDecision]
+
+
+class RetrievalStatistics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_calls: int = 0
+    successful_searches: int = 0
+    failed_searches: int = 0
+
+    raw_postings_received: int = 0
+    normalized_postings: int = 0
+    duplicates_removed: int = 0
+
+    unique_postings: int = 0
+    relevant_postings: int = 0
+    irrelevant_postings: int = 0
+    uncertain_postings: int = 0
+
+    broadening_attempts: int = 0
+
+    coverage: Literal[
+        "target_met",
+        "sufficient",
+        "limited",
+        "empty",
+    ] = "empty"
+
+
+================================================================================
+FILE: scripts\replay_relevance.py
+================================================================================
+import argparse
+import json
+import logging
+from collections import Counter
+from pathlib import Path
+from uuid import uuid4
+
+from talent_scout.config import get_settings
+from talent_scout.processing.cohorts import (
+    build_cohorts,
+)
+from talent_scout.processing.inference_budget import (
+    InferenceBudget,
+)
+from talent_scout.processing.relevance import (
+    evaluate_relevance,
+)
+from talent_scout.providers.llm import (
+    create_relevance_llm,
+)
+from talent_scout.schemas.posting import JobPosting
+from talent_scout.schemas.search import SearchPlan
+
+logger = logging.getLogger(__name__)
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(
+    path: Path,
+    content,
+) -> None:
+    path.write_text(
+        json.dumps(
+            content,
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def compare_decisions(
+    previous: list[dict],
+    current: list[dict],
+) -> dict:
+    old_index = {item["posting_id"]: item for item in previous}
+
+    transitions: Counter = Counter()
+    changes: list[dict] = []
+
+    for item in current:
+        posting_id = item["posting_id"]
+
+        old = old_index.get(posting_id)
+
+        if old is None:
+            continue
+
+        old_verdict = old["verdict"]
+        new_verdict = item["verdict"]
+
+        transitions[f"{old_verdict} -> {new_verdict}"] += 1
+
+        if old_verdict != new_verdict:
+            changes.append(
+                {
+                    "posting_id": posting_id,
+                    "previous_verdict": old_verdict,
+                    "current_verdict": new_verdict,
+                    "previous_reason": old.get("reason"),
+                    "current_reason": item.get("reason"),
+                    "occupational_verdict": item.get("occupational_verdict"),
+                }
+            )
+
+    return {
+        "previous_distribution": dict(Counter(item["verdict"] for item in previous)),
+        "current_distribution": dict(Counter(item["verdict"] for item in current)),
+        "transitions": dict(transitions),
+        "changed_decisions": len(changes),
+        "changes": changes,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=("Replay relevance classification using stored real postings.")
+    )
+
+    parser.add_argument("thread_id")
+
+    parser.add_argument(
+        "--model",
+        default=None,
+    )
+
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+    )
+
+    parser.add_argument(
+        "--max-calls",
+        type=int,
+        default=None,
+    )
+
+    args = parser.parse_args()
+
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive.")
+
+    if args.max_calls is not None and args.max_calls < 1:
+        parser.error("--max-calls must be positive.")
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format=("%(asctime)s | %(levelname)s | %(name)s | %(message)s"),
+    )
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    source_dir = Path("artifacts") / "retrieval" / args.thread_id
+
+    if not source_dir.is_dir():
+        print("[ERROR] Retrieval artifact directory not found.")
+
+        return 1
+
+    settings = get_settings()
+
+    if args.model:
+        settings = settings.model_copy(update={"relevance_model": args.model})
+
+    plan = SearchPlan.model_validate(read_json(source_dir / "search_plan.json"))
+
+    postings = [
+        JobPosting.model_validate(record)
+        for record in read_json(source_dir / "raw_postings.json")
+    ]
+
+    previous_decisions = read_json(source_dir / "relevance_decisions.json")
+
+    if args.limit is not None:
+        postings = postings[: args.limit]
+
+    selected_ids = {posting.posting_id for posting in postings}
+
+    previous_decisions = [
+        decision
+        for decision in previous_decisions
+        if decision["posting_id"] in selected_ids
+    ]
+
+    model_name = settings.relevance_model.strip() or settings.groq_model
+
+    print("=" * 70)
+    print("TALENTSCOUT | RELEVANCE REPLAY")
+    print("=" * 70)
+
+    print(f"Role: {plan.primary_title}")
+    print(f"Location: {plan.location}")
+    print(f"Stored postings: {len(postings)}")
+    print(f"Relevance model: {model_name}")
+
+    llm = create_relevance_llm(settings)
+
+    budget = InferenceBudget(
+        max_calls=(args.max_calls or settings.relevance_max_model_calls)
+    )
+
+    decisions = evaluate_relevance(
+        postings=postings,
+        plan=plan,
+        llm=llm,
+        batch_size=(settings.relevance_batch_size),
+        max_batch_characters=(settings.relevance_max_batch_characters),
+        budget=budget,
+        max_attempts=(settings.relevance_max_attempts),
+    )
+
+    serialized = [decision.model_dump(mode="json") for decision in decisions]
+
+    cohorts = build_cohorts(
+        postings,
+        decisions,
+    )
+
+    comparison = compare_decisions(
+        previous_decisions,
+        serialized,
+    )
+
+    output_dir = Path("artifacts") / "replays" / args.thread_id / str(uuid4())
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=False,
+    )
+
+    files = {
+        "relevance_decisions.json": serialized,
+        "comparison.json": comparison,
+        "cohort_statistics.json": (cohorts.statistics()),
+        "relevant_postings.json": [
+            posting.model_dump(mode="json") for posting in cohorts.exact
+        ],
+        "occupational_postings.json": [
+            posting.model_dump(mode="json") for posting in cohorts.occupational
+        ],
+        "inference_statistics.json": (budget.as_dict()),
+        "replay_metadata.json": {
+            "source_thread_id": args.thread_id,
+            "model": model_name,
+            "policy_version": "2.1",
+            "postings_evaluated": len(postings),
+            "adzuna_calls": 0,
+        },
+    }
+
+    for filename, content in files.items():
+        write_json(
+            output_dir / filename,
+            content,
+        )
+
+    summary = {
+        "previous": comparison["previous_distribution"],
+        "current": comparison["current_distribution"],
+        "transitions": comparison["transitions"],
+        "cohorts": cohorts.statistics(),
+        "inference": budget.as_dict(),
+    }
+
+    print(
+        json.dumps(
+            summary,
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+    print(f"\nReplay artifacts: {output_dir.resolve()}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

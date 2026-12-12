@@ -61,6 +61,9 @@ def graph_for(*results):
         search_lookback_days=30,
         search_target_postings=250,
         search_min_postings=50,
+        relevance_tokens_per_minute=6000,
+        relevance_requests_per_minute=20,
+        relevance_max_wait_seconds=120.0,
     )
 
     return build_graph(

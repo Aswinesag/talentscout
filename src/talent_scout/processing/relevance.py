@@ -1,13 +1,37 @@
 import json
 import logging
+from collections.abc import Callable
 
+from groq import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AuthenticationError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from talent_scout.config import get_settings
+from talent_scout.processing.batching import (
+    build_batches,
+)
+from talent_scout.processing.inference_budget import (
+    InferenceBudget,
+)
+from talent_scout.processing.inference_controller import (
+    InferenceController,
+)
 from talent_scout.processing.posting_signals import (
     detect_ai_training_role,
     detect_non_vacancy,
     infer_work_mode,
+)
+from talent_scout.processing.rate_limiter import (
+    InferenceWaitExceeded,
+    TokenReservationExceeded,
+    parse_retry_after,
 )
 from talent_scout.processing.relevance_policy import (
     POLICY_VERSION,
@@ -26,7 +50,7 @@ from talent_scout.schemas.search import SearchPlan
 
 logger = logging.getLogger(__name__)
 
-MAX_DESCRIPTION_CHARACTERS = 4000
+MAX_DESCRIPTION_CHARACTERS = 2000
 
 
 def build_posting_payload(
@@ -263,20 +287,61 @@ def validate_batch(
             raise ValueError("Invalid additional requirement assessments.")
 
 
-def evaluate_batch(
+def retry_delay(
+    exc: Exception,
+    attempt: int,
+) -> float:
+    """Calculate retry delay without shortening provider cooldowns."""
+
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", {})
+
+    delay = parse_retry_after(headers.get("retry-after"))
+
+    if delay is not None:
+        return delay
+
+    return min(30.0, 2.0**attempt)
+
+
+def unresolved_batch(
+    postings: list[JobPosting],
+    reason: str,
+    execution_status: str = "pending",
+) -> list[RelevanceDecision]:
+    """Represent incomplete inference without fabricating evidence."""
+
+    if execution_status not in {"pending", "failed"}:
+        raise ValueError("Invalid unresolved execution status.")
+
+    decisions = []
+
+    for posting in postings:
+        decision = uncertain_decision(
+            posting,
+            reason,
+        )
+
+        data = decision.model_dump()
+        data["execution_status"] = execution_status
+
+        decisions.append(RelevanceDecision.model_validate(data))
+
+    return decisions
+
+
+def build_relevance_messages(
     postings: list[JobPosting],
     plan: SearchPlan,
-    llm: BaseChatModel,
-) -> list[RelevanceDecision]:
-    if not postings:
-        return []
+) -> list:
+    """Construct the structured relevance request."""
 
     payload = {
         "search_plan": plan.model_dump(mode="json"),
         "postings": [build_posting_payload(posting) for posting in postings],
     }
 
-    messages = [
+    return [
         SystemMessage(content=RELEVANCE_PROMPT),
         HumanMessage(
             content=json.dumps(
@@ -286,15 +351,226 @@ def evaluate_batch(
         ),
     ]
 
-    structured_model = llm.with_structured_output(
-        PostingAssessmentBatch,
-        method="json_schema",
+
+def evaluate_batch(
+    postings: list[JobPosting],
+    plan: SearchPlan,
+    llm: BaseChatModel,
+    budget: InferenceBudget | None = None,
+    max_attempts: int = 2,
+    controller: InferenceController | None = None,
+) -> list[RelevanceDecision]:
+    """Evaluate a batch with rate-aware, bounded recovery."""
+
+    if not postings:
+        return []
+
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be positive.")
+
+    settings = get_settings()
+
+    if budget is None:
+        budget = InferenceBudget(max_calls=settings.relevance_max_model_calls)
+
+    if controller is None:
+        controller = InferenceController(settings)
+
+    if not budget.available:
+        return unresolved_batch(
+            postings,
+            budget.halted_reason or "Relevance inference budget exhausted.",
+            execution_status="pending",
+        )
+
+    messages = build_relevance_messages(
+        postings,
+        plan,
     )
 
-    for attempt in range(2):
+    attempted = False
+    split_required = False
+    failure_reason = "Relevance assessment could not be validated."
+
+    # Creating the structured model does not consume
+    # a provider invocation.
+    try:
+        structured_model = llm.with_structured_output(
+            PostingAssessmentBatch,
+            method="json_schema",
+        )
+
+    except Exception as exc:
+        budget.halt("Structured relevance model initialization failed.")
+
+        logger.error(
+            "Structured model initialization failed: %s",
+            type(exc).__name__,
+        )
+
+        return unresolved_batch(
+            postings,
+            budget.halted_reason,
+            execution_status="pending",
+        )
+
+    for attempt in range(max_attempts):
+        if not budget.available:
+            break
+
+        # ---------------------------------------------
+        # 1. Reserve local inference capacity
+        # ---------------------------------------------
+
+        try:
+            controller.acquire(messages)
+
+        except TokenReservationExceeded:
+            split_required = True
+
+            failure_reason = (
+                "Relevance request exceeded the local token reservation limit."
+            )
+
+            break
+
+        except InferenceWaitExceeded:
+            budget.halt(
+                "Required inference cooldown exceeds the configured wait allowance."
+            )
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+                execution_status=("failed" if attempted else "pending"),
+            )
+
+        # ---------------------------------------------
+        # 2. Consume the invocation budget only when
+        #    a provider request is about to execute.
+        # ---------------------------------------------
+
+        budget.consume()
+        attempted = True
+
         try:
             result = structured_model.invoke(messages)
 
+        except (
+            AuthenticationError,
+            PermissionDeniedError,
+        ):
+            controller.register_failure()
+
+            budget.halt("Relevance provider authentication or permission failure.")
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+                execution_status="failed",
+            )
+
+        except RateLimitError as exc:
+            controller.register_failure()
+
+            controller.register_rate_limit(
+                exc,
+                attempt=attempt,
+            )
+
+            if attempt + 1 < max_attempts and budget.available:
+                # The next admission attempt enforces
+                # the registered provider cooldown.
+                continue
+
+            budget.halt(
+                "Relevance provider rate limit persisted after bounded retries."
+            )
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+                execution_status="failed",
+            )
+
+        except (
+            APIConnectionError,
+            APITimeoutError,
+        ) as exc:
+            controller.register_failure()
+
+            controller.limiter.defer(retry_delay(exc, attempt))
+
+            if attempt + 1 < max_attempts and budget.available:
+                continue
+
+            budget.halt(
+                "Relevance provider remained unreachable after bounded retries."
+            )
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+                execution_status="failed",
+            )
+
+        except APIStatusError as exc:
+            controller.register_failure()
+
+            status = exc.status_code
+
+            if status >= 500:
+                controller.limiter.defer(retry_delay(exc, attempt))
+
+                if attempt + 1 < max_attempts and budget.available:
+                    continue
+
+                budget.halt("Relevance provider server failure.")
+
+                return unresolved_batch(
+                    postings,
+                    budget.halted_reason,
+                    execution_status="failed",
+                )
+
+            if status in {400, 413, 422}:
+                split_required = True
+
+                failure_reason = (
+                    f"Structured relevance request rejected: HTTP {status}."
+                )
+
+                break
+
+            budget.halt(f"Relevance provider rejected the request: HTTP {status}.")
+
+            return unresolved_batch(
+                postings,
+                budget.halted_reason,
+                execution_status="failed",
+            )
+
+        except Exception as exc:
+            controller.register_failure()
+
+            split_required = True
+
+            failure_reason = (
+                f"Structured relevance invocation failed: {type(exc).__name__}."
+            )
+
+            logger.warning(
+                "%s",
+                failure_reason,
+            )
+
+            continue
+
+        # ---------------------------------------------
+        # 3. Validate structured output and evidence
+        # ---------------------------------------------
+
+        try:
             validate_batch(
                 result,
                 postings,
@@ -312,55 +588,116 @@ def evaluate_batch(
                     plan,
                 )
 
+                decision = resolve_assessment(
+                    assessment,
+                    plan,
+                )
+
                 decisions.append(
-                    resolve_assessment(
-                        assessment,
-                        plan,
+                    decision.model_copy(
+                        update={
+                            "execution_status": "completed",
+                        }
                     )
                 )
 
-            return decisions
-
         except Exception as exc:
+            controller.register_failure()
+
+            split_required = True
+
+            failure_reason = (
+                f"Relevance output validation failed: {type(exc).__name__}."
+            )
+
             logger.warning(
-                "Relevance batch attempt %s failed: %s",
+                "Relevance validation attempt %s/%s failed: %s",
                 attempt + 1,
+                max_attempts,
                 type(exc).__name__,
             )
 
-    # Recover smaller batches when a larger batch fails.
-    if len(postings) > 1:
+            continue
+
+        controller.register_success()
+
+        return decisions
+
+    # ---------------------------------------------
+    # 4. Recover malformed or oversized batches
+    # ---------------------------------------------
+    #
+    # Provider-wide failures do not trigger recursive
+    # splitting. Only request-size or structured-output
+    # failures are eligible.
+    #
+    # All child batches share the same controller
+    # and invocation budget.
+
+    if split_required and len(postings) > 1 and budget.available:
         midpoint = len(postings) // 2
 
-        return evaluate_batch(
-            postings[:midpoint],
-            plan,
-            llm,
-        ) + evaluate_batch(
-            postings[midpoint:],
-            plan,
-            llm,
+        logger.info(
+            "Splitting relevance batch | %s -> %s + %s",
+            len(postings),
+            midpoint,
+            len(postings) - midpoint,
         )
 
-    return [
-        uncertain_decision(
-            postings[0],
-            "Relevance could not be verified after retries.",
+        left = evaluate_batch(
+            postings=postings[:midpoint],
+            plan=plan,
+            llm=llm,
+            budget=budget,
+            max_attempts=max_attempts,
+            controller=controller,
         )
-    ]
+
+        right = evaluate_batch(
+            postings=postings[midpoint:],
+            plan=plan,
+            llm=llm,
+            budget=budget,
+            max_attempts=max_attempts,
+            controller=controller,
+        )
+
+        return left + right
+
+    return unresolved_batch(
+        postings,
+        budget.halted_reason or failure_reason,
+        execution_status=("failed" if attempted else "pending"),
+    )
 
 
 def evaluate_relevance(
     postings: list[JobPosting],
     plan: SearchPlan,
     llm: BaseChatModel,
-    batch_size: int = 5,
+    batch_size: int = 3,
+    max_batch_characters: int = 8000,
+    budget: InferenceBudget | None = None,
+    max_attempts: int = 2,
+    controller: InferenceController | None = None,
+    on_batch_complete: Callable[[list[RelevanceDecision]], None] | None = None,
 ) -> list[RelevanceDecision]:
-    if batch_size < 1:
-        raise ValueError("Batch size must be positive.")
+    """Classify postings using shared inference controls."""
+
+    settings = get_settings()
+
+    if budget is None:
+        budget = InferenceBudget(max_calls=settings.relevance_max_model_calls)
+
+    if controller is None:
+        controller = InferenceController(settings)
 
     decisions: dict[str, RelevanceDecision] = {}
     pending: list[JobPosting] = []
+
+    # ---------------------------------------------
+    # 1. Deterministic prefilter
+    # ---------------------------------------------
 
     for posting in postings:
         rejection = deterministic_rejection(
@@ -369,7 +706,12 @@ def evaluate_relevance(
         )
 
         if rejection is not None:
-            decisions[posting.posting_id] = rejection
+            decisions[posting.posting_id] = rejection.model_copy(
+                update={
+                    "execution_status": "completed",
+                }
+            )
+
         else:
             pending.append(posting)
 
@@ -379,26 +721,68 @@ def evaluate_relevance(
         len(postings),
     )
 
-    for start in range(
-        0,
-        len(pending),
-        batch_size,
+    if decisions and on_batch_complete is not None:
+        on_batch_complete(list(decisions.values()))
+
+    # ---------------------------------------------
+    # 2. Construct payload-aware batches
+    # ---------------------------------------------
+
+    batches = build_batches(
+        items=pending,
+        serializer=build_posting_payload,
+        max_items=batch_size,
+        max_characters=max_batch_characters,
+    )
+
+    # ---------------------------------------------
+    # 3. Execute bounded relevance inference
+    # ---------------------------------------------
+
+    for index, batch in enumerate(
+        batches,
+        start=1,
     ):
-        batch = pending[start : start + batch_size]
-
         logger.info(
-            "Semantic assessment: %s-%s of %s",
-            start + 1,
-            start + len(batch),
-            len(pending),
+            "Relevance batch %s/%s | size=%s | calls=%s/%s",
+            index,
+            len(batches),
+            len(batch),
+            budget.used_calls,
+            budget.max_calls,
         )
 
-        results = evaluate_batch(
-            postings=batch,
-            plan=plan,
-            llm=llm,
-        )
+        if budget.available:
+            results = evaluate_batch(
+                postings=batch,
+                plan=plan,
+                llm=llm,
+                budget=budget,
+                max_attempts=max_attempts,
+                controller=controller,
+            )
+
+        else:
+            results = unresolved_batch(
+                batch,
+                budget.halted_reason or "Inference budget exhausted.",
+                execution_status="pending",
+            )
 
         decisions.update({decision.posting_id: decision for decision in results})
 
-    return [decisions[posting.posting_id] for posting in postings]
+        # Optional persistence callback used by the
+        # resumable replay pipeline.
+        if on_batch_complete is not None:
+            on_batch_complete(results)
+
+    ordered = [decisions[posting.posting_id] for posting in postings]
+
+    logger.info(
+        "Relevance execution complete | completed=%s | failed=%s | pending=%s",
+        sum(item.execution_status == "completed" for item in ordered),
+        sum(item.execution_status == "failed" for item in ordered),
+        sum(item.execution_status == "pending" for item in ordered),
+    )
+
+    return ordered

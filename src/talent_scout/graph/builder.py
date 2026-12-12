@@ -34,7 +34,13 @@ from talent_scout.graph.routing import (
     after_coverage,
 )
 from talent_scout.graph.state import ScoutState
-from talent_scout.providers.llm import create_llm
+from talent_scout.processing.inference_controller import (
+    InferenceController,
+)
+from talent_scout.providers.llm import (
+    create_llm,
+    create_relevance_llm,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,12 @@ def guarded_execution(
     state: ScoutState,
     node_name: str,
 ) -> dict:
+    """Execute a non-interrupting graph node safely.
+
+    Preserve previous errors and avoid exposing raw
+    provider exceptions or credentials.
+    """
+
     try:
         return operation(state)
 
@@ -58,8 +70,13 @@ def guarded_execution(
 
         return {
             "status": "failed",
-            "errors": state.get("errors", [])
-            + [f"{node_name}: {error_type}. Operation failed safely."],
+            "errors": (
+                state.get(
+                    "errors",
+                    [],
+                )
+                + [f"{node_name}: {error_type}. Operation failed safely."]
+            ),
         }
 
 
@@ -68,8 +85,42 @@ def build_graph(
     llm: BaseChatModel | None = None,
     checkpointer=None,
     enable_retrieval: bool = False,
+    relevance_llm: BaseChatModel | None = None,
 ):
+    """Build and compile the TalentScout StateGraph.
+
+    Args:
+        settings:
+            Validated application configuration.
+
+        llm:
+            Optional injected primary language model.
+            Used for intake, planning and retrieval.
+
+        checkpointer:
+            Optional LangGraph checkpoint saver.
+
+        enable_retrieval:
+            Enable the Phase 2 real-world retrieval
+            and relevance pipeline.
+
+        relevance_llm:
+            Optional independently injected relevance
+            classification model.
+
+    Returns:
+        Compiled LangGraph workflow.
+    """
+
+    # -------------------------------------------------
+    # 1. Initialize application dependencies
+    # -------------------------------------------------
+
     settings = settings or get_settings()
+
+    relevance_controller = InferenceController(settings)
+
+    injected_llm = llm is not None
 
     llm = llm if llm is not None else create_llm(settings)
 
@@ -77,7 +128,13 @@ def build_graph(
 
     workflow = StateGraph(ScoutState)
 
-    def assessment_node(state: ScoutState) -> dict:
+    # -------------------------------------------------
+    # 2. Phase 1 node wrappers
+    # -------------------------------------------------
+
+    def assessment_node(
+        state: ScoutState,
+    ) -> dict:
         return guarded_execution(
             lambda current: assess_request(
                 current,
@@ -87,7 +144,9 @@ def build_graph(
             "assess",
         )
 
-    def planning_node(state: ScoutState) -> dict:
+    def planning_node(
+        state: ScoutState,
+    ) -> dict:
         return guarded_execution(
             lambda current: plan_search(
                 current,
@@ -98,18 +157,49 @@ def build_graph(
             "plan",
         )
 
-    def assessment_router(state: ScoutState):
+    def assessment_router(
+        state: ScoutState,
+    ):
         return after_assessment(
             state,
             settings.max_clarification_rounds,
         )
 
-    workflow.add_node("assess", assessment_node)
-    workflow.add_node("clarify", clarify)
-    workflow.add_node("unresolved", unresolved)
-    workflow.add_node("plan", planning_node)
+    # -------------------------------------------------
+    # 3. Register Phase 1 nodes
+    # -------------------------------------------------
 
-    workflow.add_edge(START, "assess")
+    workflow.add_node(
+        "assess",
+        assessment_node,
+    )
+
+    # Do not wrap clarify with guarded_execution.
+    # Native LangGraph interrupt signals must propagate
+    # to the graph runtime.
+    workflow.add_node(
+        "clarify",
+        clarify,
+    )
+
+    workflow.add_node(
+        "unresolved",
+        unresolved,
+    )
+
+    workflow.add_node(
+        "plan",
+        planning_node,
+    )
+
+    # -------------------------------------------------
+    # 4. Configure Phase 1 edges
+    # -------------------------------------------------
+
+    workflow.add_edge(
+        START,
+        "assess",
+    )
 
     workflow.add_conditional_edges(
         "assess",
@@ -131,14 +221,41 @@ def build_graph(
         },
     )
 
-    workflow.add_edge("unresolved", END)
+    workflow.add_edge(
+        "unresolved",
+        END,
+    )
+
+    # -------------------------------------------------
+    # 5. Preserve planning-only execution
+    # -------------------------------------------------
+    #
+    # Existing Phase 1 tests and planning-only CLI
+    # execution must not require retrieval credentials
+    # or instantiate the separate relevance model.
 
     if not enable_retrieval:
-        workflow.add_edge("plan", END)
+        workflow.add_edge(
+            "plan",
+            END,
+        )
 
         return workflow.compile(checkpointer=saver)
 
-    def retrieval_node(state: ScoutState) -> dict:
+    # -------------------------------------------------
+    # 6. Initialize independent relevance model
+    # -------------------------------------------------
+
+    if relevance_llm is None:
+        relevance_llm = llm if injected_llm else create_relevance_llm(settings)
+
+    # -------------------------------------------------
+    # 7. Phase 2 node wrappers
+    # -------------------------------------------------
+
+    def retrieval_node(
+        state: ScoutState,
+    ) -> dict:
         return guarded_execution(
             lambda current: retrieve_jobs(
                 current,
@@ -149,17 +266,23 @@ def build_graph(
             "retrieve_jobs",
         )
 
-    def relevance_node(state: ScoutState) -> dict:
+    def relevance_node(
+        state: ScoutState,
+    ) -> dict:
         return guarded_execution(
             lambda current: filter_relevant_jobs(
                 current,
-                llm,
+                relevance_llm,
+                settings,
+                controller=relevance_controller,
             ),
             state,
             "filter_relevance",
         )
 
-    def broadening_node(state: ScoutState) -> dict:
+    def broadening_node(
+        state: ScoutState,
+    ) -> dict:
         return guarded_execution(
             lambda current: broaden_search(
                 current,
@@ -169,14 +292,28 @@ def build_graph(
             "broaden_search",
         )
 
-    def coverage_router(state: ScoutState):
+    def coverage_router(
+        state: ScoutState,
+    ):
         if state.get("status") == "failed":
             return "end"
 
-        return after_coverage(state, settings)
+        return after_coverage(
+            state,
+            settings,
+        )
 
-    def continue_or_end(state: ScoutState):
-        return "end" if state.get("status") == "failed" else "continue"
+    def continue_or_end(
+        state: ScoutState,
+    ):
+        if state.get("status") == "failed":
+            return "end"
+
+        return "continue"
+
+    # -------------------------------------------------
+    # 8. Register Phase 2 nodes
+    # -------------------------------------------------
 
     workflow.add_node(
         "initialize_retrieval",
@@ -208,6 +345,10 @@ def build_graph(
         finalize_retrieval,
     )
 
+    # -------------------------------------------------
+    # 9. Connect planning to retrieval
+    # -------------------------------------------------
+
     workflow.add_conditional_edges(
         "plan",
         continue_or_end,
@@ -221,6 +362,10 @@ def build_graph(
         "initialize_retrieval",
         "retrieve_jobs",
     )
+
+    # -------------------------------------------------
+    # 10. Connect retrieval to relevance assessment
+    # -------------------------------------------------
 
     workflow.add_conditional_edges(
         "retrieve_jobs",
@@ -239,6 +384,10 @@ def build_graph(
             "end": END,
         },
     )
+
+    # -------------------------------------------------
+    # 11. Configure bounded search broadening
+    # -------------------------------------------------
 
     workflow.add_conditional_edges(
         "assess_coverage",
@@ -259,9 +408,17 @@ def build_graph(
         },
     )
 
+    # -------------------------------------------------
+    # 12. Configure finalization
+    # -------------------------------------------------
+
     workflow.add_edge(
         "finalize_retrieval",
         END,
     )
+
+    # -------------------------------------------------
+    # 13. Compile checkpoint-enabled workflow
+    # -------------------------------------------------
 
     return workflow.compile(checkpointer=saver)

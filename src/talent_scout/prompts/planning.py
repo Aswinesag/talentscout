@@ -55,6 +55,22 @@ TITLE VARIANT RULES
 17. Return fewer variants when necessary.
     Precision is more important than variant count.
 
+18. Do not substitute Systems Engineer or Application Engineer
+    for Software Engineer without an explicit specialization
+    in the original hiring request.
+
+19. Do not substitute AI Trainer, Data Annotator or Model
+    Evaluator for a software development occupation.
+
+20. Do not substitute API Engineer for Backend Engineer when
+    doing so materially narrows the occupation.
+
+21. Generated variants are retrieval candidates, not proof
+    that a returned posting is occupationally relevant.
+
+22. Prefer a small set of genuinely equivalent titles over
+    a large set of loosely related occupations.
+
 EXAMPLES
 --------
 Input occupation:

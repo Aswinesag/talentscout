@@ -35,11 +35,7 @@ def main() -> int:
         print(f"HTTP status: {response.status_code}")
 
         if response.status_code != 200:
-            print(
-                response.text.replace(
-                    api_key, "[REDACTED]"
-                )
-            )
+            print(response.text.replace(api_key, "[REDACTED]"))
             return 1
 
         print("[PASS] Groq API authentication")

@@ -43,6 +43,15 @@ class ScoutState(TypedDict, total=False):
     retrieval_fatal_error: str | None
     retrieval_warnings: list[str]
 
+    # Phase 2.1: Analytical cohorts
+    occupational_postings: list[dict]
+    cohort_statistics: dict
+
+    # Phase 2.1: Inference accounting
+    relevance_model_calls: int
+    relevance_halted_reason: str | None
+    relevance_inference_statistics: dict
+
     # Checkpoint-safe serialized records.
     raw_postings: list[dict]
     relevant_postings: list[dict]

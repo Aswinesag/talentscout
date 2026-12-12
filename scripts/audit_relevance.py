@@ -5,15 +5,11 @@ from pathlib import Path
 
 
 def load_json(path: Path):
-    return json.loads(
-        path.read_text(encoding="utf-8")
-    )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Audit stored retrieval decisions."
-    )
+    parser = argparse.ArgumentParser(description="Audit stored retrieval decisions.")
 
     parser.add_argument("thread_id")
 
@@ -36,41 +32,23 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    directory = (
-        Path("artifacts")
-        / "retrieval"
-        / args.thread_id
-    )
+    directory = Path("artifacts") / "retrieval" / args.thread_id
 
     if not directory.is_dir():
         print("[ERROR] Retrieval directory not found.")
         return 1
 
-    postings = load_json(
-        directory / "raw_postings.json"
-    )
+    postings = load_json(directory / "raw_postings.json")
 
-    decisions = load_json(
-        directory / "relevance_decisions.json"
-    )
+    decisions = load_json(directory / "relevance_decisions.json")
 
-    attempts = load_json(
-        directory / "search_attempts.json"
-    )
+    attempts = load_json(directory / "search_attempts.json")
 
-    plan = load_json(
-        directory / "search_plan.json"
-    )
+    plan = load_json(directory / "search_plan.json")
 
-    posting_index = {
-        posting["posting_id"]: posting
-        for posting in postings
-    }
+    posting_index = {posting["posting_id"]: posting for posting in postings}
 
-    counts = Counter(
-        decision["verdict"]
-        for decision in decisions
-    )
+    counts = Counter(decision["verdict"] for decision in decisions)
 
     print("=" * 70)
     print("TALENTSCOUT | RELEVANCE QUALITY AUDIT")
@@ -106,15 +84,10 @@ def main() -> int:
     for decision in decisions:
         verdict = decision["verdict"]
 
-        if (
-            args.verdict != "all"
-            and verdict != args.verdict
-        ):
+        if args.verdict != "all" and verdict != args.verdict:
             continue
 
-        posting = posting_index.get(
-            decision["posting_id"]
-        )
+        posting = posting_index.get(decision["posting_id"])
 
         if posting is None:
             continue
@@ -126,54 +99,29 @@ def main() -> int:
 
         print("\n" + "-" * 70)
 
-        print(
-            f"{displayed}. {posting['title']}"
-        )
+        print(f"{displayed}. {posting['title']}")
 
-        print(
-            f"Company: {posting.get('company')}"
-        )
+        print(f"Company: {posting.get('company')}")
 
-        print(
-            f"Location: {posting.get('location')}"
-        )
+        print(f"Location: {posting.get('location')}")
 
-        print(
-            f"ID: {posting['posting_id']}"
-        )
+        print(f"ID: {posting['posting_id']}")
 
         print(f"Verdict: {verdict}")
 
-        print(
-            f"Reason: {decision['reason']}"
-        )
+        print(f"Reason: {decision['reason']}")
 
-        print(
-            f"Work mode: {posting.get('work_mode')}"
-        )
+        print(f"Work mode: {posting.get('work_mode')}")
 
-        print(
-            f"Salary minimum: "
-            f"{posting.get('salary_min')}"
-        )
+        print(f"Salary minimum: {posting.get('salary_min')}")
 
-        print(
-            f"Salary maximum: "
-            f"{posting.get('salary_max')}"
-        )
+        print(f"Salary maximum: {posting.get('salary_max')}")
 
-        print(
-            f"Salary predicted: "
-            f"{posting.get('salary_is_predicted')}"
-        )
+        print(f"Salary predicted: {posting.get('salary_is_predicted')}")
 
-        description = posting.get(
-            "description", ""
-        )
+        description = posting.get("description", "")
 
-        print(
-            f"\nDescription:\n{description[:1800]}"
-        )
+        print(f"\nDescription:\n{description[:1800]}")
 
     print("\n" + "=" * 70)
     print(f"Displayed {displayed} records.")

@@ -73,6 +73,19 @@ class RelevanceDecision(BaseModel):
 
     policy_version: str = "legacy"
 
+    execution_status: Literal[
+        "completed",
+        "failed",
+        "pending",
+    ] = "completed"
+
+    @property
+    def recoverable(self) -> bool:
+        return self.execution_status in {
+            "failed",
+            "pending",
+        }
+
 
 class RelevanceBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -95,7 +108,9 @@ class RetrievalStatistics(BaseModel):
     relevant_postings: int = 0
     irrelevant_postings: int = 0
     uncertain_postings: int = 0
-
+    completed_assessments: int = 0
+    failed_assessments: int = 0
+    pending_assessments: int = 0
     broadening_attempts: int = 0
 
     coverage: Literal[
@@ -103,4 +118,5 @@ class RetrievalStatistics(BaseModel):
         "sufficient",
         "limited",
         "empty",
+        "incomplete",
     ] = "empty"
