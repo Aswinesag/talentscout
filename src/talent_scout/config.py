@@ -1,3 +1,8 @@
+# ruff: noqa: E402
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
 from functools import lru_cache
 from typing import Literal
 

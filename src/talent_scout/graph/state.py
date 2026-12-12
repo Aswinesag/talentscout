@@ -11,34 +11,46 @@ AgentStatus = Literal[
     "clarifying",
     "ready",
     "needs_input",
+    "retrieving",
+    "filtering",
+    "broadening",
+    "retrieval_complete",
+    "retrieval_limited",
     "failed",
 ]
 
 
 class ScoutState(TypedDict, total=False):
-    """Central state contract for TalentScout."""
-
-    # Original user input
+    # Phase 1: Intake and planning
     raw_request: str
-
-    # Structured hiring intent
     hiring_request: HiringRequest
 
-    # Human-in-the-loop state
     clarification_questions: list[str]
-
     clarification_history: list[ClarificationRound]
-
     clarification_rounds: int
 
-    # Explicit assumptions and inferences
     assumptions: list[str]
-
-    # Validated retrieval instructions
     search_plan: SearchPlan
 
-    # Execution diagnostics
     errors: list[str]
-
-    # Current workflow status
     status: AgentStatus
+
+    # Phase 2: Retrieval control
+    search_retry_count: int
+    active_lookback_days: int
+    tool_calls_used: int
+
+    retrieval_fatal_error: str | None
+    retrieval_warnings: list[str]
+
+    # Checkpoint-safe serialized records.
+    raw_postings: list[dict]
+    relevant_postings: list[dict]
+    relevance_decisions: list[dict]
+
+    search_attempts: list[dict]
+
+    # Retrieval statistics
+    duplicates_removed: int
+    postings_dropped_due_to_cap: int
+    retrieval_statistics: dict

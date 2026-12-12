@@ -1,0 +1,42 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	assess(assess)
+	clarify(clarify)
+	unresolved(unresolved)
+	plan(plan)
+	initialize_retrieval(initialize_retrieval)
+	retrieve_jobs(retrieve_jobs)
+	filter_relevance(filter_relevance)
+	assess_coverage(assess_coverage)
+	broaden_search(broaden_search)
+	finalize_retrieval(finalize_retrieval)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> assess;
+	assess -. &nbsp;end&nbsp; .-> __end__;
+	assess -.-> clarify;
+	assess -.-> plan;
+	assess -.-> unresolved;
+	assess_coverage -. &nbsp;end&nbsp; .-> __end__;
+	assess_coverage -. &nbsp;broaden&nbsp; .-> broaden_search;
+	assess_coverage -. &nbsp;finalize&nbsp; .-> finalize_retrieval;
+	broaden_search -. &nbsp;end&nbsp; .-> __end__;
+	broaden_search -. &nbsp;continue&nbsp; .-> retrieve_jobs;
+	clarify -. &nbsp;end&nbsp; .-> __end__;
+	clarify -.-> assess;
+	filter_relevance -. &nbsp;end&nbsp; .-> __end__;
+	filter_relevance -. &nbsp;continue&nbsp; .-> assess_coverage;
+	initialize_retrieval --> retrieve_jobs;
+	plan -. &nbsp;end&nbsp; .-> __end__;
+	plan -. &nbsp;continue&nbsp; .-> initialize_retrieval;
+	retrieve_jobs -. &nbsp;end&nbsp; .-> __end__;
+	retrieve_jobs -. &nbsp;continue&nbsp; .-> filter_relevance;
+	finalize_retrieval --> __end__;
+	unresolved --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

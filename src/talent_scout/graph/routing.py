@@ -1,5 +1,6 @@
 from typing import Literal
 
+from talent_scout.config import Settings
 from talent_scout.graph.state import ScoutState
 
 AssessmentRoute = Literal[
@@ -14,30 +15,23 @@ ClarificationRoute = Literal[
     "end",
 ]
 
+CoverageRoute = Literal[
+    "broaden",
+    "finalize",
+]
+
 
 def after_assessment(
     state: ScoutState,
     max_rounds: int,
 ) -> AssessmentRoute:
-    """Select the next node after ambiguity assessment."""
-
     if state.get("status") == "failed":
         return "end"
 
-    questions = state.get(
-        "clarification_questions",
-        [],
-    )
-
-    if not questions:
+    if not state.get("clarification_questions"):
         return "plan"
 
-    completed_rounds = state.get(
-        "clarification_rounds",
-        0,
-    )
-
-    if completed_rounds >= max_rounds:
+    if state.get("clarification_rounds", 0) >= max_rounds:
         return "unresolved"
 
     return "clarify"
@@ -46,8 +40,6 @@ def after_assessment(
 def after_clarification(
     state: ScoutState,
 ) -> ClarificationRoute:
-    """Reassess the request after valid human input."""
-
     if state.get("status") in {
         "needs_input",
         "failed",
@@ -55,3 +47,33 @@ def after_clarification(
         return "end"
 
     return "assess"
+
+
+def after_coverage(
+    state: ScoutState,
+    settings: Settings,
+) -> CoverageRoute:
+    statistics = state["retrieval_statistics"]
+
+    if statistics["coverage"] in {
+        "target_met",
+        "sufficient",
+    }:
+        return "finalize"
+
+    if state.get("retrieval_fatal_error"):
+        return "finalize"
+
+    if state.get("search_retry_count", 0) >= settings.search_max_retries:
+        return "finalize"
+
+    if state.get("tool_calls_used", 0) >= settings.search_max_tool_calls:
+        return "finalize"
+
+    if len(state.get("raw_postings", [])) >= settings.search_max_postings:
+        return "finalize"
+
+    if state.get("active_lookback_days", 30) >= 90:
+        return "finalize"
+
+    return "broaden"
