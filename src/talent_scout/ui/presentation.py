@@ -144,8 +144,16 @@ def posting_phrase(count: int | None) -> str:
     return f"{count} job postings"
 
 
-def posting_count_sentence(count: int | None) -> str:
-    """Natural sentence for the confirmed exact-match count."""
+def posting_count_sentence(
+    count: int | None,
+    *,
+    assessed: int | None = None,
+) -> str:
+    """Natural sentence for the confirmed exact-match count.
+
+    ``assessed`` distinguishes a genuine zero-match finding from a
+    run where no posting assessment could be completed at all.
+    """
 
     if count is None:
         return (
@@ -154,6 +162,13 @@ def posting_count_sentence(count: int | None) -> str:
         )
 
     if count == 0:
+        if assessed == 0:
+            return (
+                "No job posting assessments could be completed, so "
+                "no posting could be confirmed as matching your "
+                "hiring requirements."
+            )
+
         return (
             "None of the assessed job postings could be confirmed "
             "as matching your hiring requirements."
@@ -183,6 +198,14 @@ def assessment_completeness_sentence(
 
     if total <= 0 or completed >= total:
         return None
+
+    if completed == 0:
+        return (
+            f"We could not complete any of the {total} job posting "
+            "assessments. The available findings are verified, but "
+            "additional research is needed before drawing broader "
+            "conclusions."
+        )
 
     sentence = (
         f"We completed {number_word(completed)} of the {total} job posting assessments"
@@ -215,6 +238,11 @@ def salary_unavailable_sentence() -> str:
 
 def single_salary_sentence(currency: str | None, median: float) -> str:
     """Human wording for exactly one usable salary observation."""
+
+    # A non-positive midpoint is not a usable salary amount:
+    # unavailable compensation must never render as a zero amount.
+    if median <= 0:
+        return salary_unavailable_sentence()
 
     currency = currency or ""
 

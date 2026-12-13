@@ -57,6 +57,16 @@ def render_recommendations(vm: ReportViewModel) -> None:
 
             st.caption(f"{evidence_note} \u00b7 Confidence: {row['confidence']}")
 
+            # Unsupported or low-confidence recommendations are
+            # precautionary guidance, never market-backed
+            # conclusions and never mandatory requirements.
+            if supporting == 0 or row["confidence"] == "Low":
+                st.caption(
+                    "Precautionary guidance \u2014 this recommendation "
+                    "is not supported by confirmed posting evidence "
+                    "and should be validated with your hiring team."
+                )
+
             if row["evidence_ids"]:
                 references = ", ".join(
                     f"`{evidence_id}`" for evidence_id in row["evidence_ids"]

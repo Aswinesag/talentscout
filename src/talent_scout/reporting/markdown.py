@@ -90,6 +90,29 @@ def render_insight(insight: BriefInsight) -> list[str]:
     ]
 
 
+def _dedupe(items: list[str]) -> list[str]:
+    """Consolidate repeated statements for the primary report.
+
+    The structured JSON keeps every original item unchanged.
+    """
+
+    deduped: list[str] = []
+
+    seen: set[str] = set()
+
+    for item in items:
+        normalized = " ".join(item.split()).casefold()
+
+        if normalized in seen:
+            continue
+
+        seen.add(normalized)
+
+        deduped.append(item)
+
+    return deduped
+
+
 def render_markdown(brief: HiringBrief) -> str:
     notes = brief.run_notes
     outlook = brief.hiring_outlook
@@ -111,7 +134,10 @@ def render_markdown(brief: HiringBrief) -> str:
         "",
         "## Executive summary",
         "",
-        " ".join(safe_text(sentence) for sentence in brief.narrative.executive_summary),
+        " ".join(
+            safe_text(sentence)
+            for sentence in _dedupe(list(brief.narrative.executive_summary))
+        ),
         "",
         "## Market snapshot",
         "",
@@ -126,6 +152,17 @@ def render_markdown(brief: HiringBrief) -> str:
         f"| Pending relevance assessments | {notes.pending_assessments} |",
         "",
     ]
+
+    # A run with zero completed assessments must never read as
+    # completed assessments finding no matches.
+    if notes.completed_assessments == 0 and notes.retained_postings > 0:
+        lines.extend(
+            [
+                f"We could not complete any of the "
+                f"{notes.retained_postings} job posting assessments.",
+                "",
+            ]
+        )
 
     sections = (
         (
@@ -187,6 +224,21 @@ def render_markdown(brief: HiringBrief) -> str:
             ]
         )
 
+        # Unsupported or low-confidence recommendations are
+        # precautionary guidance, never market-backed conclusions.
+        if (
+            recommendation.supporting_posting_count == 0
+            or recommendation.confidence == "Low"
+        ):
+            lines.extend(
+                [
+                    "Precautionary guidance: this recommendation is "
+                    "not supported by confirmed posting evidence and "
+                    "should be validated with your hiring team.",
+                    "",
+                ]
+            )
+
         for limitation in recommendation.limitations:
             lines.append(f"- {safe_text(limitation)}")
 
@@ -238,7 +290,9 @@ def render_markdown(brief: HiringBrief) -> str:
     groups = (
         ("Assumptions", notes.assumptions),
         ("Warnings", notes.warnings),
-        ("Limitations", brief.limitations),
+        # Primary-report limitations are consolidated; the full
+        # technical list remains in the structured JSON export.
+        ("Limitations", _dedupe(list(brief.limitations))),
     )
 
     for title, items in groups:

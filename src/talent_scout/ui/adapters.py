@@ -92,6 +92,28 @@ def zero_match_summary(
     if assessed is None:
         return ZERO_MATCH_MESSAGE
 
+    # A run with zero completed assessments must never be
+    # described as assessments finding no matches.
+    if assessed == 0:
+        retained = statistics.get("retained_postings")
+
+        if isinstance(retained, int) and retained > 0:
+            return (
+                f"We could not complete any of the {retained} job "
+                "posting assessments, so no posting could be "
+                "confirmed as matching your hiring requirements. "
+                "There is insufficient evidence to establish "
+                "reliable compensation or skill recommendations."
+            )
+
+        return (
+            "No job posting assessments could be completed, so no "
+            "posting could be confirmed as matching your hiring "
+            "requirements. There is insufficient evidence to "
+            "establish reliable compensation or skill "
+            "recommendations."
+        )
+
     return (
         f"We assessed {assessed} available job postings, but none "
         "could be confirmed as matching your hiring requirements. "
@@ -132,9 +154,17 @@ def adapt_terminal_state(state: dict[str, Any]) -> dict[str, Any]:
 
     catalog = EvidenceCatalog.model_validate(state["evidence_catalog"])
 
+    # The verified brief export requires the market intelligence
+    # record; a verified run must therefore always carry it here so
+    # artifact persistence cannot silently fail for verified runs.
+    market_intelligence = MarketIntelligence.model_validate(
+        state["market_intelligence"]
+    )
+
     return {
         "hiring_brief": brief.model_dump(mode="json"),
         "evidence_catalog": catalog.model_dump(mode="json"),
+        "market_intelligence": market_intelligence.model_dump(mode="json"),
         "brief_selection": state.get("brief_selection", {}),
         "synthesis_statistics": state.get("synthesis_statistics", {}),
         "brief_verification": state.get("brief_verification", {}),
@@ -287,6 +317,26 @@ def load_brief_artifacts(directory: Path) -> dict[str, Any]:
 
     verification = loaded["verification_report"]
 
+    # Execution completeness lives in the export manifest for runs
+    # exported since the execution-status field was introduced.
+    # Historical artifacts without it stay genuinely unknown.
+    execution_status = loaded["hiring_brief"].get("execution_status")
+
+    if execution_status is None:
+        manifest_path = directory / "manifest.json"
+
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            except (OSError, json.JSONDecodeError):
+                manifest = {}
+
+            status = manifest.get("execution_status")
+
+            if isinstance(status, str):
+                execution_status = status
+
     return {
         "hiring_brief": brief.model_dump(mode="json"),
         "evidence_catalog": catalog.model_dump(mode="json"),
@@ -294,7 +344,7 @@ def load_brief_artifacts(directory: Path) -> dict[str, Any]:
         "brief_status": "verified",
         # Historical artifacts predate the execution-status field;
         # completeness is unknown rather than assumed.
-        "execution_status": loaded["hiring_brief"].get("execution_status"),
+        "execution_status": execution_status,
         "synthesis_statistics": {},
         "brief_selection": {},
         "run_notes_source": {},

@@ -150,9 +150,10 @@ def print_retrieval_results(
 def export_retrieval_artifacts(
     result: dict,
     thread_id: str,
+    root: Path = Path("artifacts"),
 ) -> Path:
     thread_id = str(UUID(thread_id))
-    output_dir = Path("artifacts") / "retrieval" / thread_id
+    output_dir = Path(root) / "retrieval" / thread_id
 
     output_dir.mkdir(
         parents=True,

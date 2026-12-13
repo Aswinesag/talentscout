@@ -20,12 +20,16 @@ mapping, which keeps the whole flow independently testable.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from talent_scout.analytics.export import export_intelligence_artifacts
+from talent_scout.cli import export_retrieval_artifacts
 from talent_scout.reporting.export import export_brief_artifacts
 from talent_scout.ui import session as session_module
 from talent_scout.ui.adapters import (
@@ -46,6 +50,8 @@ from talent_scout.ui.events import (
 from talent_scout.ui.worker import ResearchWorker
 
 Defaults = Callable[[], Any]
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceController:
@@ -91,6 +97,15 @@ class WorkspaceController:
         session.raw_request = request
 
         session_module.create_thread_id(session)
+
+        # A fresh live run is never a historical replay: stale
+        # artifact-inspection provenance and the previous run's
+        # failure state must not leak into the new execution.
+        session.replay = False
+        session.replay_label = None
+        session.sources = {}
+        session.export_error = None
+        session.partial_research = None
 
         self.events = EventQueue()
 
@@ -264,6 +279,8 @@ class WorkspaceController:
         if self.worker is None or self.worker.result is None:
             return
 
+        output = None
+
         try:
             from talent_scout.processing.persistence import atomic_write_json
 
@@ -277,11 +294,9 @@ class WorkspaceController:
 
             output = self._artifact_root / "failed_runs" / thread_id
 
-            atomic_write_json(
-                output / "reporting_inputs.json",
-                self.worker.result,
-            )
-
+            # The manifest is written first so a later payload
+            # failure can never leave a thread directory without
+            # its identity record.
             atomic_write_json(
                 output / "manifest.json",
                 {
@@ -292,11 +307,27 @@ class WorkspaceController:
                 },
             )
 
+            atomic_write_json(
+                output / "reporting_inputs.json",
+                self.worker.result,
+            )
+
         except (OSError, TypeError, ValueError):
             # Persistence must never turn a reporting failure
             # into a crash; in-memory partial research remains
             # available for the current session.
-            return
+            logger.warning(
+                "Failed reporting-input persistence could not be "
+                "written for this session; partial research remains "
+                "available in memory only.",
+                exc_info=True,
+            )
+
+            if output is not None and output.is_dir() and not any(output.iterdir()):
+                # Do not leave an anonymous empty thread directory
+                # behind; the thread identity was never recorded.
+                with contextlib.suppress(OSError):
+                    output.rmdir()
 
     def _finalize_result(self, session: session_module.UISession) -> None:
         if self.worker is None or self.worker.result is None:
@@ -318,6 +349,8 @@ class WorkspaceController:
             # fresh terminal state.
             session.execution_status = "failed"
 
+            self._preserve_partial_results(session)
+
             self.events.close()
 
             return
@@ -326,10 +359,33 @@ class WorkspaceController:
 
         session.execution_status = adapted.get("execution_status")
 
+        session.export_error = self._export_artifacts(session)
+
+        self.events.close()
+
+    def _export_artifacts(self, session: session_module.UISession) -> str | None:
+        """Persist the full artifact trio for a finished live run.
+
+        Every terminal research execution preserves its available
+        validated research artifacts under its actual thread ID,
+        matching the CLI export footprint. Export failures never
+        invalidate the verified report (downloads still work from
+        memory) but are recorded and surfaced, never swallowed
+        silently.
+        """
+
+        result = self.worker.result
+
+        assert result is not None
+
+        thread_id = session.thread_id or getattr(self.worker, "thread_id", "")
+
+        export_error: str | None = None
+
         try:
             artifact_dir = export_brief_artifacts(
-                adapted,
-                session.thread_id,
+                result,
+                thread_id,
                 root=self._artifact_root,
             )
 
@@ -339,8 +395,34 @@ class WorkspaceController:
             # Export failures do not invalidate the verified
             # report; downloads still work from memory.
             session.artifact_dir = None
+            export_error = (
+                "The verified report could not be saved to the "
+                "local research archive; downloads remain available "
+                "in this session."
+            )
 
-        self.events.close()
+            logger.warning(
+                "Brief artifact export failed for session %s",
+                thread_id,
+                exc_info=True,
+            )
+
+        for label, exporter in (
+            ("retrieval", export_retrieval_artifacts),
+            ("analytics", export_intelligence_artifacts),
+        ):
+            try:
+                exporter(result, thread_id, root=self._artifact_root)
+
+            except (KeyError, ValueError, OSError, TypeError):
+                logger.warning(
+                    "%s artifact export failed for session %s",
+                    label,
+                    thread_id,
+                    exc_info=True,
+                )
+
+        return export_error
 
     # ------------------------------------------------------------------
     # Artifact inspection (offline replay)
@@ -391,6 +473,7 @@ class WorkspaceController:
         session.stage = "Complete"
         session.pending_questions = []
         session.failure = None
+        session.export_error = None
 
 
 def default_graph_factory() -> Any:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from enum import Enum
 from typing import Any
 
 from langgraph.types import Command
@@ -36,6 +37,45 @@ from talent_scout.ui.events import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert one graph-state value to JSON-compatible data.
+
+    Pydantic models are serialized with ``model_dump(mode="json")``;
+    datetimes, dates, enums, sets and mappings are converted
+    recursively. Nothing is invented or dropped silently: values
+    with no faithful JSON representation degrade to their string
+    form so persistence keeps a trace of the original.
+    """
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+
+    model_dump = getattr(value, "model_dump", None)
+
+    if callable(model_dump):
+        return _json_safe(model_dump(mode="json"))
+
+    isoformat = getattr(value, "isoformat", None)
+
+    if callable(isoformat):
+        return _json_safe(isoformat())
+
+    if isinstance(value, Enum):
+        return _json_safe(value.value)
+
+    if isinstance(value, (set, frozenset)):
+        return sorted(_json_safe(item) for item in value)
+
+    return str(value)
+
 
 # Mapping from production graph node names to user-facing
 # execution stages.
@@ -256,7 +296,12 @@ class ResearchWorker:
             if not isinstance(update, dict):
                 continue
 
-            self.state.update(update)
+            # Graph state may carry pydantic models, datetimes or
+            # enums (for example the raw SearchPlan). Convert every
+            # node update to plain JSON-compatible data so the
+            # terminal state can always be serialized for artifact
+            # persistence without losing thread identity.
+            self.state.update({key: _json_safe(value) for key, value in update.items()})
 
             stage = STAGE_BY_NODE.get(node_name)
 

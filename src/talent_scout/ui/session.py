@@ -81,6 +81,11 @@ class UISession:
     #: brief; inspection only.
     partial_research: dict[str, Any] | None = None
 
+    #: Sanitized description of an artifact export failure, when
+    #: the verified report could not be written to disk. Surfaced
+    #: in the UI instead of being swallowed silently.
+    export_error: str | None = None
+
     # Non-serialized runtime handles (worker, queue, graph,
     # checkpointer) are attached by the controller and are
     # intentionally not part of the dataclass field contract.
@@ -137,6 +142,7 @@ def reset_for_new_research(session: UISession) -> str:
     session.failure = None
     session.cancelled = False
     session.partial_research = None
+    session.export_error = None
 
     return create_thread_id(session)
 

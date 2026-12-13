@@ -129,6 +129,12 @@ class InferenceController:
         self.successful_requests = 0
         self.failed_requests = 0
 
+        # Sanitized provider rate-limit diagnostics. Only
+        # provider-reported quota facts and local configuration
+        # are recorded; authorization headers, API keys and
+        # request payloads are never captured.
+        self.rate_limit_diagnostics: list[dict[str, Any]] = []
+
         self.actual_tokens_reported = 0
         self.requests_with_usage = 0
         self.requests_without_usage = 0
@@ -724,7 +730,9 @@ class InferenceController:
         response = getattr(error, "response", None)
         headers = getattr(response, "headers", {})
 
-        delay = parse_retry_after(headers.get("retry-after"))
+        raw_retry_after = headers.get("retry-after")
+
+        delay = parse_retry_after(raw_retry_after)
 
         if delay is None:
             delay = min(
@@ -734,12 +742,95 @@ class InferenceController:
 
         self.limiter.defer(delay)
 
+        self._record_rate_limit_diagnostic(
+            task=task,
+            delay=delay,
+            provider_retry_after=delay if raw_retry_after else None,
+            headers=headers,
+        )
+
         logger.warning(
             "Provider cooldown registered | %.2fs",
             delay,
         )
 
         return delay
+
+    # Sanitized rate-limit header facts. Only these provider
+    # headers are recorded; authorization and API-key headers are
+    # never captured, logged or exported.
+    _RATE_LIMIT_HEADERS = (
+        "x-ratelimit-remaining-requests",
+        "x-ratelimit-remaining-tokens",
+        "x-ratelimit-reset-requests",
+        "x-ratelimit-reset-tokens",
+    )
+
+    def _record_rate_limit_diagnostic(
+        self,
+        *,
+        task: InferenceTask | str | None,
+        delay: float,
+        provider_retry_after: float | None,
+        headers: Any,
+    ) -> None:
+        """Record sanitized, provider-reported quota facts.
+
+        Provider-reported values (retry-after, remaining quotas,
+        reset information) are kept verbatim from the headers.
+        Inferred causes (quota type, halt reason) are labeled as
+        inferences. Nothing here can contain credentials.
+        """
+
+        facts: dict[str, str | None] = {}
+
+        for name in self._RATE_LIMIT_HEADERS:
+            value = headers.get(name) if headers else None
+
+            facts[name] = str(value) if value is not None else None
+
+        remaining_requests = facts["x-ratelimit-remaining-requests"]
+        remaining_tokens = facts["x-ratelimit-remaining-tokens"]
+
+        if remaining_requests == "0":
+            quota_type = "requests"
+
+        elif remaining_tokens == "0":
+            quota_type = "tokens"
+
+        else:
+            quota_type = "unknown"
+
+        diagnostic: dict[str, Any] = {
+            "task": str(task) if task is not None else None,
+            "model": getattr(self.settings, "relevance_model", "")
+            or getattr(
+                self.settings,
+                "groq_model",
+                "",
+            ),
+            "cooldown_seconds": round(delay, 2),
+            # Provider-reported fact, when the header was present.
+            "provider_retry_after_seconds": (
+                round(provider_retry_after, 2)
+                if provider_retry_after is not None
+                else None
+            ),
+            "remaining_requests": remaining_requests,
+            "remaining_tokens": remaining_tokens,
+            "reset_requests": facts["x-ratelimit-reset-requests"],
+            "reset_tokens": facts["x-ratelimit-reset-tokens"],
+            # Inferred from which quota counter reached zero; not
+            # a provider-reported field.
+            "inferred_quota_type": quota_type,
+            "configured_max_wait_seconds": self.limiter.max_wait_seconds,
+        }
+
+        self.rate_limit_diagnostics.append(diagnostic)
+
+        # Bounded history: the most recent diagnostics are
+        # sufficient for run reporting.
+        del self.rate_limit_diagnostics[:-5]
 
     # ------------------------------------------------------------------
     # Reporting
@@ -784,5 +875,8 @@ class InferenceController:
             ),
             "reservation_diagnostics": list(
                 self.reservation_diagnostics,
+            ),
+            "rate_limit_diagnostics": list(
+                self.rate_limit_diagnostics,
             ),
         }

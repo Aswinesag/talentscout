@@ -160,7 +160,11 @@ def render_report_pages(page: str, session) -> None:
         sources={
             posting_id: record for posting_id, record in (session.sources or {}).items()
         },
+        historical=bool(session.replay),
     )
+
+    if session.export_error:
+        st.warning(session.export_error)
 
     if session.replay:
         st.info(

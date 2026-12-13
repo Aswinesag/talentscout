@@ -200,6 +200,39 @@ def execution_limitations(
             "rate-limit event(s) triggered cooldown handling during execution."
         )
 
+        diagnostics = list(getattr(controller, "rate_limit_diagnostics", []) or [])
+
+        for diagnostic in reversed(diagnostics):
+            wait = diagnostic.get("configured_max_wait_seconds")
+
+            cooldown = diagnostic.get("cooldown_seconds")
+
+            retry_after = diagnostic.get("provider_retry_after_seconds")
+
+            if (
+                isinstance(wait, (int, float))
+                and isinstance(cooldown, (int, float))
+                and cooldown > wait
+            ):
+                # Provider-reported facts are distinguished from
+                # the local inference that processing stopped
+                # because the cooldown exceeded the allowance.
+                reported = (
+                    f"the provider reported a {retry_after:g}-second retry delay"
+                    if isinstance(retry_after, (int, float))
+                    else "a cooldown was required"
+                )
+
+                limitations.append(
+                    f"Provider rate limits required a {cooldown:g}-second "
+                    f"cooldown ({reported}); the configured inference "
+                    f"waiting allowance is {wait:g} seconds, so "
+                    "remaining processing was stopped to avoid "
+                    "unbounded waiting."
+                )
+
+                break
+
     return limitations
 
 

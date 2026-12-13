@@ -138,6 +138,10 @@ def export_brief_artifacts(
             "thread_id": thread_id,
             "schema_version": brief.schema_version,
             "status": "verified",
+            # Execution completeness is recorded separately from
+            # report verification so a verified but limited run
+            # survives the export-to-replay round trip.
+            "execution_status": result.get("execution_status"),
             "synthesis_method": (brief.narrative.synthesis_method),
             "files": {
                 filename: {

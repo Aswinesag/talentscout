@@ -16,6 +16,7 @@ from talent_scout.ui.theme import (
     execution_pill,
     historical_pill,
     reading_column,
+    status_pill,
     unverified_pill,
     verified_pill,
 )
@@ -59,11 +60,17 @@ def _status_pills(vm: ReportViewModel) -> list[str]:
     if vm.execution_status:
         pills.append(execution_pill(vm.execution_status))
 
-    else:
+    elif vm.historical:
         # Historical artifacts predate execution-status metadata;
         # the uncertainty is preserved, never presented as UNKNOWN
         # for a fresh run and never invented for an old one.
         pills.append(historical_pill())
+
+    else:
+        # A fresh live run with no recorded status is a defect:
+        # surface it explicitly instead of showing success or
+        # inventing an execution status.
+        pills.append(status_pill("STATUS NOT RECORDED", kind="warning"))
 
     return pills
 
@@ -182,10 +189,12 @@ def render_overview(vm: ReportViewModel) -> None:
     with reading_column():
         _render_recommended_approach(vm)
 
-    # 8. Supporting evidence and limitations.
+    # 8. Supporting evidence and limitations. The primary report
+    # shows consolidated limitations; the full technical list is
+    # preserved in the structured JSON and downloadable Markdown.
     if vm.limitations:
         with st.expander("Limitations recorded in the brief", expanded=False):
-            for limitation in vm.limitations:
+            for limitation in vm.consolidated_limitations:
                 st.markdown(presentation.naturalize_statement(limitation))
 
     employers = employer_distribution(vm)
@@ -225,7 +234,12 @@ def _render_coverage_warnings(vm: ReportViewModel) -> None:
         st.warning(completeness)
 
     if vm.exact_demand_count == 0:
-        st.info(presentation.posting_count_sentence(0))
+        st.info(
+            presentation.posting_count_sentence(
+                0,
+                assessed=completed,
+            )
+        )
 
 
 def _render_outlook(vm: ReportViewModel) -> None:

@@ -25,6 +25,107 @@ REFERENCE_TIME = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 POSTING_IDS = [f"adzuna:us:{index}" for index in range(100, 106)]
 
 
+def _fixture_postings():
+    """Six postings matching POSTING_IDS, built with the real schema."""
+
+    from datetime import timedelta
+
+    from talent_scout.schemas.posting import JobPosting
+
+    postings = []
+
+    for index, posting_id in enumerate(POSTING_IDS):
+        postings.append(
+            JobPosting.model_validate(
+                {
+                    "posting_id": posting_id,
+                    "source_id": str(100 + index),
+                    "title": "Backend Developer",
+                    "company": f"Employer {index % 3}",
+                    "location": "Austin, Texas",
+                    "country_code": "us",
+                    "description": ("Backend development using Python and SQL."),
+                    "contract_time": "full_time",
+                    "salary_min": 60000.0,
+                    "salary_max": 80000.0,
+                    "salary_currency": "USD",
+                    "salary_period": "annual",
+                    "salary_is_predicted": False,
+                    "created_at": (REFERENCE_TIME - timedelta(days=2)),
+                    "retrieved_at": REFERENCE_TIME,
+                    "search_title": "Backend Developer",
+                    "search_attempt": 0,
+                }
+            )
+        )
+
+    return postings
+
+
+def _fixture_intelligence():
+    """Real market intelligence for the fixture cohort.
+
+    Built with the production analytics builders so the fixture
+    carries the same validated market intelligence record the
+    reporting node emits for a verified brief.
+    """
+
+    from talent_scout.analytics.aggregation import analyze_market
+    from talent_scout.analytics.intelligence import build_market_intelligence
+    from talent_scout.schemas.analytics import AnalyticsContext
+    from talent_scout.schemas.skills import PostingSkillAssessment
+
+    postings = _fixture_postings()
+
+    context = AnalyticsContext.model_validate(
+        {
+            "role": "Backend Developer",
+            "location": "Austin, Texas",
+            "country_code": "us",
+            "requested_currency": "USD",
+            "lookback_days": 30,
+            "reference_time": REFERENCE_TIME,
+            "coverage": "sufficient",
+            "retained_postings": len(postings),
+            "completed_assessments": len(postings),
+            "failed_assessments": 0,
+            "pending_assessments": 0,
+        }
+    )
+
+    market = analyze_market(
+        exact_postings=postings,
+        occupational_postings=postings,
+        context=context,
+    )
+
+    assessments = [
+        PostingSkillAssessment.model_validate(
+            {
+                "posting_id": posting.posting_id,
+                "execution_status": "completed",
+                "skills": [
+                    {
+                        "canonical_name": "python",
+                        "original_name": "Python",
+                        "category": "technical",
+                        "requirement_level": "required",
+                        "evidence": "Python experience required.",
+                    }
+                ],
+            }
+        )
+        for posting in postings
+    ]
+
+    return build_market_intelligence(
+        market,
+        assessments=assessments,
+        minimum_postings=5,
+        has_mandatory_constraints=True,
+    )
+
+
 def _metric(
     evidence_id,
     category,
@@ -349,6 +450,7 @@ def make_ui_report():
         return {
             "hiring_brief": brief.model_dump(mode="json"),
             "evidence_catalog": catalog.model_dump(mode="json"),
+            "market_intelligence": _fixture_intelligence().model_dump(mode="json"),
             "brief_selection": {},
             "synthesis_statistics": {"fallback_used": False},
             "brief_verification": verification,

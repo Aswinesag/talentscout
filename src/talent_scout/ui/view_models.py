@@ -114,11 +114,58 @@ class ReportViewModel:
     #: without retrieval artifacts; components degrade gracefully).
     sources: dict[str, SourcePostingView] = field(default_factory=dict)
 
+    #: True only for offline artifact inspection of historical
+    #: research. Fresh live runs are never historical, so a missing
+    #: execution status there is a defect, not provenance.
+    historical: bool = False
+
     @property
     def executive_summary(self) -> list[str]:
         summary = self.narrative.get("executive_summary", [])
 
-        return [sentence for sentence in summary if isinstance(sentence, str)]
+        sentences = [sentence for sentence in summary if isinstance(sentence, str)]
+
+        # Consolidate repeated statements for display; the
+        # verified payload keeps every original sentence.
+        deduped: list[str] = []
+
+        seen: set[str] = set()
+
+        for sentence in sentences:
+            normalized = " ".join(sentence.split()).casefold()
+
+            if normalized in seen:
+                continue
+
+            seen.add(normalized)
+
+            deduped.append(sentence)
+
+        return deduped
+
+    @property
+    def consolidated_limitations(self) -> list[str]:
+        """Deduplicated limitations for the primary report.
+
+        The full, unchanged list stays in the structured JSON and
+        the downloadable Markdown limitations section.
+        """
+
+        deduped: list[str] = []
+
+        seen: set[str] = set()
+
+        for limitation in self.limitations:
+            normalized = " ".join(limitation.split()).casefold()
+
+            if normalized in seen:
+                continue
+
+            seen.add(normalized)
+
+            deduped.append(limitation)
+
+        return deduped
 
     def _cohort_posting_count(self, cohort: str) -> int | None:
         for metric in self.evidence_metrics:
@@ -148,6 +195,7 @@ def build_view_model(
     execution_status: str | None = None,
     run_notes_source: dict[str, Any] | None = None,
     sources: dict[str, dict[str, Any]] | None = None,
+    historical: bool = False,
 ) -> ReportViewModel:
     """Build the report view model from validated artifact dicts."""
 
@@ -239,6 +287,7 @@ def build_view_model(
         catalog_limitations=list(catalog.get("limitations", [])),
         verification=verification or {},
         sources=source_views,
+        historical=historical,
     )
 
 
