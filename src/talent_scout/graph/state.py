@@ -78,3 +78,11 @@ class ScoutState(TypedDict, total=False):
         "complete",
         "limited",
     ]
+
+    # Phase 4: verified hiring brief
+    hiring_brief: dict
+    evidence_catalog: dict
+    brief_selection: dict
+    synthesis_statistics: dict
+    brief_verification: dict
+    brief_status: Literal["verified"]

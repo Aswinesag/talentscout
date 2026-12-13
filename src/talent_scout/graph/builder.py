@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from talent_scout.config import Settings, get_settings
@@ -28,6 +29,7 @@ from talent_scout.graph.nodes.intake import (
 from talent_scout.graph.nodes.planning import (
     plan_search,
 )
+from talent_scout.graph.nodes.reporting import generate_brief_node
 from talent_scout.graph.nodes.retrieval import (
     filter_relevant_jobs,
     initialize_retrieval,
@@ -92,6 +94,7 @@ def build_graph(
     enable_retrieval: bool = False,
     relevance_llm: BaseChatModel | None = None,
     enable_analytics: bool = False,
+    enable_brief: bool = False,
 ):
     """Build and compile the TalentScout StateGraph.
 
@@ -125,6 +128,9 @@ def build_graph(
     settings = settings or get_settings()
     if enable_analytics and not enable_retrieval:
         raise ValueError("Analytics requires the retrieval pipeline.")
+
+    if enable_brief and not enable_analytics:
+        raise ValueError("Hiring brief generation requires market analytics.")
 
     relevance_controller = InferenceController(settings)
 
@@ -490,10 +496,26 @@ def build_graph(
             },
         )
 
-        workflow.add_edge(
-            "finalize_intelligence",
-            END,
-        )
+        if enable_brief:
+
+            def reporting_node(state: ScoutState, config: RunnableConfig) -> dict:
+                return guarded_execution(
+                    lambda current: generate_brief_node(
+                        current, config, relevance_llm, relevance_controller
+                    ),
+                    state,
+                    "generate_hiring_brief",
+                )
+
+            workflow.add_node("generate_hiring_brief", reporting_node)
+            workflow.add_conditional_edges(
+                "finalize_intelligence",
+                continue_or_end,
+                {"continue": "generate_hiring_brief", "end": END},
+            )
+            workflow.add_edge("generate_hiring_brief", END)
+        else:
+            workflow.add_edge("finalize_intelligence", END)
 
     else:
         workflow.add_edge(

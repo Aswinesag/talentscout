@@ -2,7 +2,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from langgraph.types import Command
 
@@ -12,9 +12,16 @@ from talent_scout.analytics.export import (
 from talent_scout.config import get_settings
 from talent_scout.graph.builder import build_graph
 from talent_scout.processing.persistence import atomic_write_json
+from talent_scout.reporting.export import export_brief_artifacts
+from talent_scout.reporting.markdown import render_markdown
+from talent_scout.schemas.brief import HiringBrief
 from talent_scout.schemas.intelligence import (
     MarketIntelligence,
 )
+
+
+def as_json(value):
+    return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
 
 
 def configure_logging() -> None:
@@ -51,7 +58,7 @@ def print_run_notes(result: dict) -> None:
             0,
         ),
         "clarifications": [
-            entry.model_dump(mode="json")
+            as_json(entry)
             for entry in result.get(
                 "clarification_history",
                 [],
@@ -107,8 +114,7 @@ def print_retrieval_results(
     print(
         json.dumps(
             result.get(
-                "relevance_inference_statistics",
-                {},
+                "relevance_inference_statistics", result.get("inference_statistics", {})
             ),
             indent=2,
         )
@@ -139,36 +145,70 @@ def export_retrieval_artifacts(
     result: dict,
     thread_id: str,
 ) -> Path:
+    thread_id = str(UUID(thread_id))
     output_dir = Path("artifacts") / "retrieval" / thread_id
 
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
     files = {
-        "search_plan.json": result["search_plan"].model_dump(mode="json"),
-        "raw_postings.json": result.get("raw_postings", []),
-        "relevant_postings.json": result.get("relevant_postings", []),
-        "occupational_postings.json": result.get("occupational_postings", []),
-        "relevance_decisions.json": result.get("relevance_decisions", []),
-        "search_attempts.json": result.get("search_attempts", []),
-        "retrieval_statistics.json": result.get("retrieval_statistics", {}),
-        "cohort_statistics.json": result.get("cohort_statistics", {}),
+        "search_plan.json": (as_json(result["search_plan"])),
+        "raw_postings.json": result.get(
+            "raw_postings",
+            [],
+        ),
+        "relevant_postings.json": result.get(
+            "relevant_postings",
+            [],
+        ),
+        "relevance_decisions.json": result.get(
+            "relevance_decisions",
+            [],
+        ),
+        "search_attempts.json": result.get(
+            "search_attempts",
+            [],
+        ),
+        "retrieval_statistics.json": result.get(
+            "retrieval_statistics",
+            {},
+        ),
+        "occupational_postings.json": result.get(
+            "occupational_postings",
+            [],
+        ),
+        "cohort_statistics.json": result.get(
+            "cohort_statistics",
+            {},
+        ),
         "relevance_inference_statistics.json": result.get(
-            "relevance_inference_statistics", {}
+            "relevance_inference_statistics",
+            {},
         ),
         "run_notes.json": {
             "thread_id": thread_id,
             "request": result.get("raw_request"),
             "status": result.get("status"),
             "analytics_status": result.get("analytics_status"),
-            "clarifications": [
-                entry.model_dump(mode="json")
-                for entry in result.get("clarification_history", [])
-            ],
             "clarification_rounds": result.get("clarification_rounds", 0),
-            "assumptions": result.get("assumptions", []),
-            "warnings": result.get("retrieval_warnings", []),
             "errors": result.get("errors", []),
-            "active_lookback_days": result.get(
-                "active_lookback_days",
-                result["search_plan"].lookback_days,
+            "active_lookback_days": result.get("active_lookback_days"),
+            "clarifications": [
+                as_json(entry)
+                for entry in result.get(
+                    "clarification_history",
+                    [],
+                )
+            ],
+            "assumptions": result.get(
+                "assumptions",
+                [],
+            ),
+            "warnings": result.get(
+                "retrieval_warnings",
+                [],
             ),
             "relevance_policy_version": "2.1",
             "relevance_halted_reason": result.get("relevance_halted_reason"),
@@ -304,102 +344,107 @@ def print_market_intelligence(result: dict) -> None:
     )
 
 
+def print_hiring_brief(result: dict) -> None:
+    brief = HiringBrief.model_validate(result["hiring_brief"])
+    print_section("VERIFIED HIRING BRIEF")
+    print(render_markdown(brief))
+    print_section("BRIEF SYNTHESIS STATISTICS")
+    print(json.dumps(result["synthesis_statistics"], indent=2, ensure_ascii=False))
+
+
 def handle_terminal_result(
     result: dict,
     thread_id: str,
     *,
     plan_only: bool = False,
     retrieval_only: bool = False,
+    analytics_only: bool = False,
+    require_brief: bool = False,
 ) -> int:
+    if sum((plan_only, retrieval_only, analytics_only)) > 1:
+        raise ValueError("Execution modes are mutually exclusive.")
+
     status = result.get("status")
-
     print(f"\nFinal status: {status}")
-
-    if "search_plan" in result:
+    if result.get("search_plan") is not None:
         print_section("VALIDATED SEARCH PLAN")
-        print(result["search_plan"].model_dump_json(indent=2))
+        print(json.dumps(as_json(result["search_plan"]), indent=2, ensure_ascii=False))
 
-    # Preserve retrieval evidence even when a later
-    # analytics node fails.
-    retrieval_available = "search_plan" in result and bool(
+    retrieval_available = result.get("search_plan") is not None and bool(
         result.get("retrieval_statistics")
     )
-
     if not plan_only and retrieval_available:
-        output_dir = export_retrieval_artifacts(
-            result,
-            thread_id,
-        )
-
+        output_dir = export_retrieval_artifacts(result, thread_id)
         print_section("RETRIEVAL ARTIFACTS")
         print(output_dir.resolve())
+
+    analytics_available = (
+        not plan_only
+        and not retrieval_only
+        and status not in {"failed", "needs_input"}
+        and retrieval_available
+        and result.get("analytics_status") in {"complete", "limited"}
+        and bool(result.get("market_intelligence"))
+    )
+    if analytics_available:
+        MarketIntelligence.model_validate(result["market_intelligence"])
+        analytics_dir = export_intelligence_artifacts(result, thread_id)
+        print_section("INTELLIGENCE ARTIFACTS")
+        print(analytics_dir.resolve())
 
     if status in {"failed", "needs_input"}:
         for error in result.get("errors", []):
             print(f"[ERROR] {error}")
-
         print_run_notes(result)
         return 1
 
     if plan_only:
-        if status != "ready" or "search_plan" not in result:
-            print("[ERROR] Planning did not complete.")
-            print_run_notes(result)
+        if status != "ready" or result.get("search_plan") is None:
+            print("[ERROR] Expected validated search plan.")
             return 1
-
         print_run_notes(result)
         print_section("PHASE 1 EXECUTION: SUCCESS")
         return 0
 
-    if status not in {
-        "retrieval_complete",
-        "retrieval_limited",
-    }:
-        print("[ERROR] Unexpected retrieval terminal status.")
-        print_run_notes(result)
-        return 1
-
-    if not retrieval_available:
-        print("[ERROR] Retrieval statistics are missing.")
+    if (
+        status not in {"retrieval_complete", "retrieval_limited"}
+        or not retrieval_available
+    ):
+        print("[ERROR] Expected completed retrieval statistics.")
         return 1
 
     print_retrieval_results(result)
     print_run_notes(result)
-
-    if status == "retrieval_limited":
-        print_section("PHASE 2 EXECUTION: LIMITED EVIDENCE")
-    else:
-        print_section("PHASE 2 EXECUTION: SUCCESS")
-
+    print_section(
+        "PHASE 2 EXECUTION: "
+        + ("LIMITED EVIDENCE" if status == "retrieval_limited" else "SUCCESS")
+    )
     if retrieval_only:
         return 0
 
-    analytics_status = result.get("analytics_status")
-
-    if analytics_status not in {"complete", "limited"}:
-        print("[ERROR] Analytics did not reach a terminal state.")
+    if not analytics_available:
+        print("[ERROR] Expected completed market intelligence.")
         return 1
-
-    if not result.get("market_intelligence"):
-        print("[ERROR] Market intelligence is missing.")
-        return 1
-
-    # Validate before reporting successful completion.
-    MarketIntelligence.model_validate(result["market_intelligence"])
-
-    # Persist before displaying the final intelligence.
-    analytics_dir = export_intelligence_artifacts(
-        result,
-        thread_id,
-    )
-
     print_market_intelligence(result)
+    print_section("PHASE 3 EXECUTION: " + result["analytics_status"].upper())
 
-    print_section("INTELLIGENCE ARTIFACTS")
-    print(analytics_dir.resolve())
-
-    print_section(f"PHASE 3 EXECUTION: {analytics_status.upper()}")
-
+    if analytics_only:
+        return 0
+    if not result.get("hiring_brief"):
+        if require_brief:
+            print("[ERROR] Expected hiring brief was not generated.")
+            return 1
+        # Compatibility with existing Phase 3 terminal-flow replay callers.
+        return 0
+    if result.get("brief_status") != "verified":
+        print("[ERROR] Hiring brief has not been verified.")
+        return 1
+    HiringBrief.model_validate(result["hiring_brief"])
+    brief_dir = export_brief_artifacts(result, thread_id)
+    print_hiring_brief(result)
+    print_section("HIRING BRIEF ARTIFACTS")
+    print(brief_dir.resolve())
+    print_section("PHASE 4 EXECUTION: VERIFIED")
     return 0
 
 
@@ -407,7 +452,7 @@ def main() -> int:
     configure_logging()
 
     parser = argparse.ArgumentParser(
-        description="TalentScout talent market research agent"
+        description=("TalentScout talent market research agent")
     )
 
     parser.add_argument(
@@ -417,29 +462,36 @@ def main() -> int:
     )
 
     modes = parser.add_mutually_exclusive_group()
-
     modes.add_argument(
         "--plan-only",
         action="store_true",
-        help="Execute only hiring intake and search planning.",
+        help="Execute only Phase 1 hiring intake.",
     )
 
     modes.add_argument(
         "--retrieval-only",
         action="store_true",
-        help="Execute retrieval without market intelligence.",
+        help="Skip Phase 3 market intelligence.",
     )
 
+    modes.add_argument(
+        "--analytics-only",
+        action="store_true",
+        help="Skip final hiring brief generation.",
+    )
     args = parser.parse_args()
 
     print_section("TALENTSCOUT | TALENT MARKET RESEARCH AGENT")
 
-    if args.plan_only:
-        print("Phase 1 - Hiring Intake and Search Planning")
-    elif args.retrieval_only:
-        print("Phase 2 - Autonomous Jobs Retrieval")
-    else:
-        print("Phase 3 - Talent Market Intelligence")
+    print(
+        "Phase 1 - Hiring Intake and Search Planning"
+        if args.plan_only
+        else "Phase 2 - Autonomous Jobs Retrieval"
+        if args.retrieval_only
+        else "Phase 3 - Talent Market Intelligence"
+        if args.analytics_only
+        else "Phase 4 - Verified Hiring Brief"
+    )
 
     try:
         raw_request = (
@@ -453,6 +505,9 @@ def main() -> int:
         graph = build_graph(
             enable_retrieval=not args.plan_only,
             enable_analytics=(not args.plan_only and not args.retrieval_only),
+            enable_brief=not (
+                args.plan_only or args.retrieval_only or args.analytics_only
+            ),
         )
 
         thread_id = str(uuid4())
@@ -514,6 +569,10 @@ def main() -> int:
             thread_id,
             plan_only=args.plan_only,
             retrieval_only=args.retrieval_only,
+            analytics_only=args.analytics_only,
+            require_brief=not (
+                args.plan_only or args.retrieval_only or args.analytics_only
+            ),
         )
 
     except (KeyboardInterrupt, EOFError):
@@ -521,13 +580,7 @@ def main() -> int:
         return 130
 
     except Exception as exc:
-        logging.getLogger(__name__).error(
-            "CLI execution failed: %s",
-            type(exc).__name__,
-        )
-
         print(f"[ERROR] Execution failed: {type(exc).__name__}")
-
         return 1
 
 

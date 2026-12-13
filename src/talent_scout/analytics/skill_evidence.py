@@ -110,13 +110,11 @@ def validate_requirement_level(
 ) -> str:
     normalized = normalize_evidence(evidence)
 
-    if level == "required":
-        if not REQUIRED_CONTEXT.search(normalized):
-            return "mentioned"
+    if level == "required" and not REQUIRED_CONTEXT.search(normalized):
+        return "mentioned"
 
-    if level == "preferred":
-        if not PREFERRED_CONTEXT.search(normalized):
-            return "mentioned"
+    if level == "preferred" and not PREFERRED_CONTEXT.search(normalized):
+        return "mentioned"
 
     return level
 

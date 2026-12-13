@@ -1,27 +1,61 @@
 from __future__ import annotations
 
 import json
+import logging
+from dataclasses import dataclass
 
+from groq import (
+    AuthenticationError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
 )
 
-from talent_scout.prompts.brief import BRIEF_SYNTHESIS_PROMPT
+from talent_scout.evidence.verification import (
+    EvidenceVerificationError,
+    build_verified_narrative,
+    verify_catalog_integrity,
+)
+from talent_scout.processing.inference_controller import (
+    InferenceController,
+)
+from talent_scout.processing.rate_limiter import (
+    InferenceWaitExceeded,
+    TokenReservationExceeded,
+)
+from talent_scout.prompts.brief import (
+    BRIEF_REPAIR_PROMPT,
+    BRIEF_SYNTHESIS_PROMPT,
+)
+from talent_scout.reporting.selection import (
+    DiscretionarySelection,
+    assemble_selection,
+    deterministic_selection,
+    is_actionable_skill,
+)
 from talent_scout.schemas.brief import (
+    BriefNarrative,
     BriefSelection,
     EvidenceCatalog,
 )
+from talent_scout.schemas.intelligence import MarketIntelligence
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class SynthesisResult:
+    selection: BriefSelection
+    narrative: BriefNarrative
+    statistics: dict
 
 
 def build_synthesis_payload(
     catalog: EvidenceCatalog,
 ) -> dict:
-    """
-    Supply compact evidence without transmitting large
-    posting-ID lists or raw job descriptions.
-    """
-
     metrics = []
 
     for metric in catalog.metrics:
@@ -53,13 +87,32 @@ def build_synthesis_payload(
 
 def build_synthesis_messages(
     catalog: EvidenceCatalog,
+    repair_reason: str | None = None,
 ) -> list:
     payload = build_synthesis_payload(catalog)
 
+    allowed = {
+        metric.evidence_id
+        for metric in catalog.metrics
+        if metric.cohort == "exact_match"
+        and (
+            (metric.category == "demand" and metric.kind != "posting_count")
+            or is_actionable_skill(metric)
+        )
+    }
+
+    payload["metrics"] = [
+        metric for metric in payload["metrics"] if metric["id"] in allowed
+    ]
+
+    prompt = BRIEF_SYNTHESIS_PROMPT
+
+    if repair_reason:
+        prompt += "\n" + BRIEF_REPAIR_PROMPT
+        payload["verification_error"] = repair_reason
+
     return [
-        SystemMessage(
-            content=BRIEF_SYNTHESIS_PROMPT,
-        ),
+        SystemMessage(content=prompt),
         HumanMessage(
             content=json.dumps(
                 payload,
@@ -71,28 +124,205 @@ def build_synthesis_messages(
     ]
 
 
+def invoke_discretionary_selection(
+    structured_model,
+    catalog: EvidenceCatalog,
+    repair_reason: str | None = None,
+) -> DiscretionarySelection:
+    response = structured_model.invoke(
+        build_synthesis_messages(
+            catalog,
+            repair_reason,
+        )
+    )
+
+    if isinstance(response, DiscretionarySelection):
+        return response
+
+    return DiscretionarySelection.model_validate(response)
+
+
 def generate_brief_selection(
     catalog: EvidenceCatalog,
     llm,
 ) -> BriefSelection:
-    """
-    Perform one logical structured synthesis invocation.
-
-    Semantic validation is handled independently by the
-    evidence verification layer.
-
-    Provider retries remain controlled by the configured
-    LangChain model.
-    """
-
-    structured_model = llm.with_structured_output(
-        BriefSelection,
+    structured = llm.with_structured_output(
+        DiscretionarySelection,
         method="json_schema",
     )
 
-    response = structured_model.invoke(build_synthesis_messages(catalog))
+    discretionary = invoke_discretionary_selection(
+        structured,
+        catalog,
+    )
 
-    if isinstance(response, BriefSelection):
-        return response
+    return assemble_selection(
+        discretionary,
+        catalog,
+    )
 
-    return BriefSelection.model_validate(response)
+
+def synthesize_narrative(
+    catalog: EvidenceCatalog,
+    intelligence: MarketIntelligence,
+    llm=None,
+    controller: InferenceController | None = None,
+    *,
+    max_attempts: int = 2,
+) -> SynthesisResult:
+    if not 1 <= max_attempts <= 2:
+        raise ValueError("Synthesis attempts must be between one and two.")
+
+    verify_catalog_integrity(
+        catalog,
+        intelligence,
+    )
+
+    statistics = {
+        "max_attempts": max_attempts,
+        "logical_invocations": 0,
+        "successful_invocations": 0,
+        "failed_invocations": 0,
+        "semantic_rejections": 0,
+        "repair_attempts": 0,
+        "fallback_used": False,
+        "failure_types": [],
+    }
+
+    repair_reason = None
+
+    if llm is not None:
+        try:
+            structured = llm.with_structured_output(
+                DiscretionarySelection,
+                method="json_schema",
+            )
+        except Exception as exc:
+            statistics["failure_types"].append(type(exc).__name__)
+            structured = None
+
+        if structured is not None:
+            for attempt in range(max_attempts):
+                messages = build_synthesis_messages(
+                    catalog,
+                    repair_reason,
+                )
+
+                if controller is not None:
+                    try:
+                        controller.acquire(messages)
+                    except (
+                        InferenceWaitExceeded,
+                        TokenReservationExceeded,
+                    ) as exc:
+                        statistics["failure_types"].append(type(exc).__name__)
+                        break
+
+                statistics["logical_invocations"] += 1
+
+                if attempt:
+                    statistics["repair_attempts"] += 1
+
+                try:
+                    response = structured.invoke(messages)
+
+                    discretionary = DiscretionarySelection.model_validate(response)
+
+                    selection = assemble_selection(
+                        discretionary,
+                        catalog,
+                    )
+
+                    narrative = build_verified_narrative(
+                        selection,
+                        catalog,
+                        intelligence,
+                        synthesis_method="llm_verified",
+                    )
+
+                except EvidenceVerificationError as exc:
+                    statistics["semantic_rejections"] += 1
+                    statistics["failed_invocations"] += 1
+                    statistics["failure_types"].append(type(exc).__name__)
+
+                    if controller is not None:
+                        controller.register_failure()
+
+                    repair_reason = str(exc)
+
+                    logger.warning(
+                        "Synthesis selection rejected; attempt=%s",
+                        attempt + 1,
+                    )
+
+                    continue
+
+                except (
+                    AuthenticationError,
+                    PermissionDeniedError,
+                ) as exc:
+                    statistics["failed_invocations"] += 1
+                    statistics["failure_types"].append(type(exc).__name__)
+
+                    if controller is not None:
+                        controller.register_failure()
+
+                    break
+
+                except RateLimitError as exc:
+                    statistics["failed_invocations"] += 1
+                    statistics["failure_types"].append(type(exc).__name__)
+
+                    if controller is not None:
+                        controller.register_failure()
+                        controller.register_rate_limit(
+                            exc,
+                            attempt,
+                        )
+
+                    # Prefer a verified report over another
+                    # expensive rate-limit retry.
+                    break
+
+                except Exception as exc:
+                    statistics["failed_invocations"] += 1
+                    statistics["failure_types"].append(type(exc).__name__)
+
+                    if controller is not None:
+                        controller.register_failure()
+
+                    repair_reason = (
+                        "Previous response could not be "
+                        "validated against the selection schema."
+                    )
+
+                    continue
+
+                else:
+                    statistics["successful_invocations"] += 1
+
+                    if controller is not None:
+                        controller.register_success()
+
+                    return SynthesisResult(
+                        selection=selection,
+                        narrative=narrative,
+                        statistics=statistics,
+                    )
+
+    selection = deterministic_selection(catalog)
+
+    narrative = build_verified_narrative(
+        selection,
+        catalog,
+        intelligence,
+        synthesis_method="deterministic_fallback",
+    )
+
+    statistics["fallback_used"] = True
+
+    return SynthesisResult(
+        selection=selection,
+        narrative=narrative,
+        statistics=statistics,
+    )

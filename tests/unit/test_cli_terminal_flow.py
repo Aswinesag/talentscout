@@ -53,7 +53,12 @@ def terminal_dependencies(monkeypatch):
 @pytest.fixture
 def terminal_result():
     plan = Mock()
-    plan.model_dump_json.return_value = "{}"
+    plan.model_dump.return_value = {
+        "primary_title": "Data Analyst",
+        "title_variants": ["Data Analyst"],
+        "location": "London",
+        "country_code": "gb",
+    }
 
     return {
         "status": "retrieval_complete",
