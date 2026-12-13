@@ -131,7 +131,10 @@ def build_demand_metrics(
             category="demand",
             kind="posting_count",
             label="Confirmed posting count",
-            statement=(f"The {scope} contains {total} confirmed job postings."),
+            statement=(
+                f"The {scope} contains {total} confirmed job "
+                f"posting{'' if total == 1 else 's'}."
+            ),
             value=total,
             evidence=demand.evidence,
             confidence=confidence.demand,
@@ -153,7 +156,8 @@ def build_demand_metrics(
             statement=(
                 f"The {scope} contains "
                 f"{demand.unique_employers} identified "
-                f"employers, with employer information "
+                f"employer{'' if demand.unique_employers == 1 else 's'}, "
+                f"with employer information "
                 f"available for {known} of {total} postings."
             ),
             value=demand.unique_employers,

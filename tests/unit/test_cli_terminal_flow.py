@@ -183,6 +183,11 @@ def test_analytics_failure_preserves_retrieval(
 ):
     terminal_result["status"] = "failed"
     terminal_result["errors"] = ["finalize_intelligence: ValidationError."]
+    # An analytics failure leaves no completed market
+    # intelligence to preserve; the analytics export must not
+    # fabricate one.
+    terminal_result.pop("market_intelligence")
+    terminal_result["analytics_status"] = "running"
 
     assert (
         cli.handle_terminal_result(
@@ -195,6 +200,34 @@ def test_analytics_failure_preserves_retrieval(
     terminal_dependencies["export_retrieval_artifacts"].assert_called_once()
 
     terminal_dependencies["export_intelligence_artifacts"].assert_not_called()
+
+
+def test_reporting_failure_preserves_available_analytics(
+    terminal_dependencies,
+    terminal_result,
+):
+    """A reporting failure must still preserve completed analytics.
+
+    The CLI matches the frontend: when market intelligence
+    completed before the hiring brief failed, the analytics
+    artifacts are exported for inspection even though the run
+    exits with a failure status.
+    """
+
+    terminal_result["status"] = "failed"
+    terminal_result["errors"] = ["generate_hiring_brief: EvidenceVerificationError."]
+
+    assert (
+        cli.handle_terminal_result(
+            terminal_result,
+            THREAD_ID,
+        )
+        == 1
+    )
+
+    terminal_dependencies["export_retrieval_artifacts"].assert_called_once()
+
+    terminal_dependencies["export_intelligence_artifacts"].assert_called_once()
 
 
 def test_unfinished_analytics_is_not_success(

@@ -2,11 +2,67 @@ from __future__ import annotations
 
 import html
 import re
+from datetime import datetime
 
 from talent_scout.schemas.brief import (
     BriefInsight,
     HiringBrief,
 )
+
+# Canonical action-oriented recommendation headings. Kept in sync
+# with the workspace presentation layer's recommendation labels.
+_RECOMMENDATION_HEADINGS = {
+    "title": "Choose an appropriate job title",
+    "compensation": "Establish your compensation budget",
+    "skills": "Define candidate screening requirements",
+}
+
+_COUNTRY_NAMES = {
+    "us": "United States",
+    "gb": "United Kingdom",
+    "in": "India",
+    "ca": "Canada",
+    "au": "Australia",
+    "de": "Germany",
+    "fr": "France",
+    "nl": "Netherlands",
+    "ie": "Ireland",
+    "es": "Spain",
+    "it": "Italy",
+    "sg": "Singapore",
+    "nz": "New Zealand",
+    "za": "South Africa",
+    "ae": "United Arab Emirates",
+}
+
+_COVERAGE_LABELS = {
+    "target_met": "Search target met",
+    "sufficient": "Sufficient coverage",
+    "limited": "Limited coverage",
+    "incomplete": "Incomplete coverage",
+    "empty": "No matching postings found",
+}
+
+
+def _country_name(code: str) -> str:
+    return _COUNTRY_NAMES.get(code.strip().lower(), code.strip().upper())
+
+
+def _format_date(value: datetime) -> str:
+    return value.strftime("%d %B %Y")
+
+
+def _coverage_label(coverage: str) -> str:
+    return _COVERAGE_LABELS.get(coverage, coverage.replace("_", " ").capitalize())
+
+
+def _recommendation_heading(recommendation_type: str) -> str:
+    normalized = recommendation_type.strip().lower()
+
+    return _RECOMMENDATION_HEADINGS.get(
+        normalized,
+        normalized.replace("_", " ").capitalize(),
+    )
 
 
 def safe_text(value: object) -> str:
@@ -44,12 +100,12 @@ def render_markdown(brief: HiringBrief) -> str:
         f"## {safe_text(brief.role)}",
         "",
         (
-            f"**Location:** {safe_text(brief.location)} "
-            f"({safe_text(brief.country_code.upper())})"
+            f"**Location:** {safe_text(brief.location)}, "
+            f"{safe_text(_country_name(brief.country_code))}"
         ),
-        f"**Search window:** {notes.lookback_days} days",
-        f"**Coverage:** {safe_text(notes.coverage)}",
-        f"**Generated:** {brief.generated_at.isoformat()}",
+        f"**Search window:** last {notes.lookback_days} days",
+        f"**Coverage:** {safe_text(_coverage_label(notes.coverage))}",
+        f"**Generated:** {_format_date(brief.generated_at)}",
         "",
         "---",
         "",
@@ -106,10 +162,9 @@ def render_markdown(brief: HiringBrief) -> str:
     )
 
     for recommendation in brief.recommendations:
-        title = recommendation.recommendation_type.replace(
-            "_",
-            " ",
-        ).title()
+        title = _recommendation_heading(
+            recommendation.recommendation_type,
+        )
 
         lines.extend(
             [

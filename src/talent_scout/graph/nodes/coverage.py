@@ -1,12 +1,73 @@
 import logging
 
-from talent_scout.config import Settings
+from talent_scout.config import Settings, get_settings
 from talent_scout.graph.state import ScoutState
 from talent_scout.schemas.retrieval import (
     RetrievalStatistics,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def stopping_reason_warnings(
+    state: ScoutState,
+    statistics: dict,
+    coverage: str,
+    settings: Settings,
+) -> list[str]:
+    """Name the actual condition that stopped search broadening.
+
+    Retrieval legitimately stops when a configured limit is
+    reached; the reason is surfaced so users can distinguish a
+    genuine budget limit from an empty market.
+    """
+
+    if coverage in {"target_met", "sufficient"}:
+        return []
+
+    warnings = []
+
+    raw_postings = len(state.get("raw_postings", []))
+
+    if raw_postings >= settings.search_max_postings:
+        warnings.append(
+            "Search broadening stopped: the configured maximum "
+            f"of {settings.search_max_postings} retained postings "
+            "was reached, so additional searches cannot add "
+            "unique postings to the evidence sample."
+        )
+
+    if (
+        state.get("tool_calls_used", 0) >= settings.search_max_tool_calls
+        and statistics["successful_searches"] > 0
+    ):
+        warnings.append(
+            "Search broadening stopped: the provider tool-call "
+            f"budget of {settings.search_max_tool_calls} calls "
+            "was exhausted."
+        )
+
+    if state.get("search_retry_count", 0) >= settings.search_max_retries:
+        warnings.append(
+            "Search broadening stopped: the maximum of "
+            f"{settings.search_max_retries} broadening attempts "
+            "was exhausted."
+        )
+
+    inference = state.get("relevance_inference_statistics", {})
+
+    if (
+        isinstance(inference, dict)
+        and inference.get("remaining_calls") == 0
+        and statistics["successful_searches"] > 0
+    ):
+        warnings.append(
+            "Search broadening stopped: the relevance inference "
+            "call budget was exhausted before additional postings "
+            "could be assessed."
+        )
+
+    return warnings
 
 
 def assess_coverage(
@@ -142,8 +203,18 @@ def broaden_search(
 
 def finalize_retrieval(
     state: ScoutState,
+    settings: Settings | None = None,
 ) -> dict:
-    """Finalize retrieval with explicit evidence limitations."""
+    """Finalize retrieval with explicit evidence limitations.
+
+    ``settings`` is optional for backward compatibility with
+    direct callers; when omitted the validated application
+    settings are loaded so the actual stopping condition can be
+    reported.
+    """
+
+    if settings is None:
+        settings = get_settings()
 
     statistics = state["retrieval_statistics"]
     plan = state["search_plan"]
@@ -167,6 +238,15 @@ def finalize_retrieval(
             f"relevant postings was not reached. "
             f"Confirmed exact matches: {count}."
         )
+
+    warnings.extend(
+        stopping_reason_warnings(
+            state,
+            statistics,
+            coverage,
+            settings,
+        )
+    )
 
     if occupational_count != count:
         warnings.append(

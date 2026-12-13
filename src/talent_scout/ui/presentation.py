@@ -1,0 +1,361 @@
+"""Centralized human-language presentation layer.
+
+Translates validated backend findings into natural professional
+English for the workspace. Every function is pure: analytical
+values, counts and evidence references are preserved verbatim,
+no LLM calls are made, and no meaning is altered. Grammar
+(singular/plural), country names, dates and status language are
+centralized here so every report page communicates consistently.
+
+Known mechanical statement patterns from historical artifacts are
+conservatively corrected for display; the underlying verified
+payloads are never modified.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from talent_scout.ui import session as session_module
+from talent_scout.ui.theme import (
+    execution_pill,
+    status_pill,
+)
+
+# Common ISO 3166 alpha-2 codes for supported research regions.
+COUNTRY_NAMES = {
+    "us": "United States",
+    "gb": "United Kingdom",
+    "in": "India",
+    "ca": "Canada",
+    "au": "Australia",
+    "de": "Germany",
+    "fr": "France",
+    "nl": "Netherlands",
+    "ie": "Ireland",
+    "es": "Spain",
+    "it": "Italy",
+    "sg": "Singapore",
+    "nz": "New Zealand",
+    "za": "South Africa",
+    "ae": "United Arab Emirates",
+}
+
+_SMALL_NUMBER_WORDS = {
+    0: "no",
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+}
+
+#: Action-oriented headings for recommendation categories. The
+#: Markdown renderer keeps its own copy of the canonical labels.
+RECOMMENDATION_HEADINGS = {
+    "title": "Choose an appropriate job title",
+    "compensation": "Establish your compensation budget",
+    "skills": "Define candidate screening requirements",
+}
+
+#: Plain-language execution stage descriptions, keyed by the
+#: user-facing stage labels used across the workspace.
+STAGE_DESCRIPTIONS = {
+    "Assessing request": "Reviewing your hiring requirements.",
+    "Awaiting clarification": (
+        "We need a little more detail before the research can continue."
+    ),
+    "Planning search": "Preparing your search strategy.",
+    "Retrieving postings": "Searching available job postings.",
+    "Filtering relevance": "Assessing which postings match your request.",
+    "Assessing coverage": ("Checking whether enough matching postings were found."),
+    "Broadening search": ("Expanding the search window to find more postings."),
+    "Analyzing market": "Analyzing compensation information.",
+    "Extracting skills": "Identifying commonly requested competencies.",
+    "Synthesizing brief": "Preparing and verifying your report.",
+    "Complete": "Your research is complete.",
+    "Limited": ("Your research finished, with some parts incomplete."),
+    "Failed": (
+        "Your research could not be completed. Preserved results "
+        "remain available for inspection."
+    ),
+    "Cancelled": "Research was stopped before completion.",
+}
+
+
+def country_name(code: str | None) -> str:
+    """Readable country name; unknown codes stay uppercase codes."""
+
+    if not code:
+        return "Unknown location"
+
+    return COUNTRY_NAMES.get(code.strip().lower(), code.strip().upper())
+
+
+def format_research_date(value: str | None) -> str:
+    """Format an ISO timestamp as a readable long date.
+
+    Unparseable values are returned unchanged rather than guessed.
+    """
+
+    if not value:
+        return ""
+
+    text = str(value).strip()
+
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+    except ValueError:
+        return text
+
+    return parsed.strftime("%d %B %Y")
+
+
+def number_word(value: int) -> str:
+    """Spelled-out word for small counts; digits beyond twelve."""
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        return str(value)
+
+    return _SMALL_NUMBER_WORDS.get(value, str(value))
+
+
+def posting_phrase(count: int | None) -> str:
+    """Singular/plural posting phrase with the count preserved."""
+
+    if count is None:
+        return "an unknown number of postings"
+
+    if count == 0:
+        return "no job postings"
+
+    if count == 1:
+        return "one job posting"
+
+    return f"{count} job postings"
+
+
+def posting_count_sentence(count: int | None) -> str:
+    """Natural sentence for the confirmed exact-match count."""
+
+    if count is None:
+        return (
+            "The number of confirmed matching postings was not "
+            "recorded for this research run."
+        )
+
+    if count == 0:
+        return (
+            "None of the assessed job postings could be confirmed "
+            "as matching your hiring requirements."
+        )
+
+    return (
+        f"We identified {posting_phrase(count)} that matched your hiring requirements."
+    )
+
+
+def assessment_completeness_sentence(
+    completed: int | None,
+    total: int | None,
+    matched: int | None = None,
+) -> str | None:
+    """Plain-language explanation of incomplete assessment coverage.
+
+    Returns ``None`` when coverage is complete or unknown, so a
+    warning is only shown when there is something to explain.
+    ``matched``, when provided, folds the confirmed exact-match
+    count into the same explanation so the recruiter reads one
+    coherent statement instead of separate machine-like counts.
+    """
+
+    if not isinstance(completed, int) or not isinstance(total, int):
+        return None
+
+    if total <= 0 or completed >= total:
+        return None
+
+    sentence = (
+        f"We completed {number_word(completed)} of the {total} job posting assessments"
+    )
+
+    if isinstance(matched, int) and matched > 0:
+        sentence += (
+            f" and identified {posting_phrase(matched)} that "
+            "matched your hiring requirements"
+        )
+
+    sentence += (
+        ". The available findings are verified, "
+        "but additional research is needed before drawing broader "
+        "conclusions."
+    )
+
+    return sentence
+
+
+def salary_unavailable_sentence() -> str:
+    """Human wording for zero usable salary observations."""
+
+    return (
+        "The available postings did not provide enough usable "
+        "salary information to establish a reliable compensation "
+        "benchmark."
+    )
+
+
+def single_salary_sentence(currency: str | None, median: float) -> str:
+    """Human wording for exactly one usable salary observation."""
+
+    currency = currency or ""
+
+    return (
+        f"Only one usable salary observation was available: an "
+        f"advertised annual midpoint of {currency} {median:,.0f}. "
+        "This is a single observation, not a reliable market "
+        "salary range."
+    )
+
+
+def recommendation_heading(recommendation_type: str | None) -> str:
+    """Action-oriented heading for a recommendation category."""
+
+    if not recommendation_type:
+        return "Recommended action"
+
+    normalized = recommendation_type.strip().lower()
+
+    heading = RECOMMENDATION_HEADINGS.get(normalized)
+
+    if heading:
+        return heading
+
+    return normalized.replace("_", " ").capitalize()
+
+
+def stage_description(stage: str | None) -> str:
+    """Plain-language description for an execution stage."""
+
+    if not stage:
+        return ""
+
+    return STAGE_DESCRIPTIONS.get(stage, "")
+
+
+def coverage_label(coverage: str | None) -> str:
+    """Readable research coverage description."""
+
+    labels = {
+        "target_met": "Search target met",
+        "sufficient": "Sufficient coverage",
+        "limited": "Limited coverage",
+        "incomplete": "Incomplete coverage",
+        "empty": "No matching postings found",
+    }
+
+    if not coverage:
+        return "Coverage not recorded"
+
+    return labels.get(coverage, coverage.replace("_", " ").capitalize())
+
+
+def naturalize_statement(text: str) -> str:
+    """Conservative grammar repair for historical artifact text.
+
+    Historical artifacts contain statements such as "contains 1
+    confirmed job postings". Only exact known patterns are
+    corrected; verified values are never altered.
+    """
+
+    corrected = text
+
+    replacements = {
+        "1 confirmed job postings": "one confirmed job posting",
+        "1 identified employers": "one identified employer",
+        "1 usable salary observations": "one usable salary observation",
+    }
+
+    for pattern, replacement in replacements.items():
+        corrected = corrected.replace(pattern, replacement)
+
+    return corrected
+
+
+def sidebar_status(session: session_module.UISession) -> list[str]:
+    """Status pills derived from the complete session state.
+
+    The sidebar must never contradict the main report: a visible
+    report always produces a report status here, an active run
+    produces an active-research status, and UNKNOWN is reserved
+    for genuinely unavailable historical metadata.
+    """
+
+    if session.execution in {"running", "awaiting_clarification"}:
+        stage = session.stage or "in progress"
+
+        return [
+            status_pill(
+                f"RESEARCH ACTIVE \u2014 {stage.upper()}",
+                kind="neutral",
+            )
+        ]
+
+    if session.replay:
+        pills = [status_pill("HISTORICAL RESEARCH", kind="neutral")]
+
+        if session.execution_status in {None, "unknown"}:
+            # The artifact predates execution-status metadata;
+            # the uncertainty is preserved, never invented.
+            pills.append(status_pill("STATUS NOT RECORDED", kind="neutral"))
+
+        else:
+            pills.append(execution_pill(session.execution_status))
+
+        pills.append(_brief_verification_pill(session.result))
+
+        return pills
+
+    if session.result:
+        pills: list[str] = []
+
+        if session.execution_status:
+            pills.append(execution_pill(session.execution_status))
+
+        else:
+            # A fresh live execution must always carry a status; a
+            # missing one is surfaced without inventing metadata.
+            pills.append(status_pill("STATUS NOT RECORDED", kind="warning"))
+
+        pills.append(_brief_verification_pill(session.result))
+
+        return pills
+
+    if session.partial_research:
+        return [status_pill("RESEARCH INCOMPLETE", kind="danger")]
+
+    return [status_pill("NO REPORT LOADED", kind="neutral")]
+
+
+def _brief_verification_pill(result: dict[str, Any]) -> str:
+    """Report verification pill derived from the terminal result."""
+
+    brief = result.get("hiring_brief") or {}
+
+    verified = (
+        result.get("brief_status") == "verified"
+        or brief.get("brief_status") == "verified"
+    )
+
+    if verified:
+        return status_pill("BRIEF VERIFIED", kind="success")
+
+    return status_pill("BRIEF NOT VERIFIED", kind="danger")

@@ -394,7 +394,7 @@ def build_graph(
 
     workflow.add_node(
         "finalize_retrieval",
-        finalize_retrieval,
+        lambda state: finalize_retrieval(state, settings),
     )
 
     # -------------------------------------------------

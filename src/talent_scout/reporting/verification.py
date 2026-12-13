@@ -6,17 +6,58 @@ from talent_scout.evidence.verification import (
     verify_narrative,
 )
 from talent_scout.reporting.assembler import (
-    build_outlook,
     build_run_notes,
+    outlook_to_brief,
 )
 from talent_scout.reporting.recommendations import (
     build_recommendations,
 )
 from talent_scout.schemas.brief import (
+    BriefOutlook,
     EvidenceCatalog,
     HiringBrief,
 )
 from talent_scout.schemas.intelligence import MarketIntelligence
+
+# The mismatch diagnostic names the differing fields with bounded
+# values. All compared values are produced by the trusted
+# analytics engine itself; no provider payloads, prompts or
+# credentials can appear here.
+_MISMATCH_VALUE_LIMIT = 80
+
+_MISMATCH_FIELDS_LIMIT = 6
+
+
+def _bounded(value) -> str:
+    text = str(value)
+
+    if len(text) > _MISMATCH_VALUE_LIMIT:
+        text = text[:_MISMATCH_VALUE_LIMIT] + "..."
+
+    return repr(text)
+
+
+def describe_outlook_mismatch(
+    actual: BriefOutlook,
+    expected: BriefOutlook,
+) -> str:
+    """Sanitized field-level diagnostic for an outlook mismatch."""
+
+    actual_values = actual.model_dump()
+
+    expected_values = expected.model_dump()
+
+    differences = [
+        f"{field}: expected {_bounded(expected_values[field])}, "
+        f"actual {_bounded(actual_values.get(field))}"
+        for field in expected_values
+        if actual_values.get(field) != expected_values[field]
+    ]
+
+    if not differences:
+        return "No field-level difference was isolated."
+
+    return "; ".join(differences[:_MISMATCH_FIELDS_LIMIT])
 
 
 def verify_hiring_brief(
@@ -58,11 +99,15 @@ def verify_hiring_brief(
             "Recommendations differ from verified evidence."
         )
 
-    expected_outlook = build_outlook(intelligence)
+    expected_outlook = outlook_to_brief(intelligence.outlook)
 
     if brief.hiring_outlook != expected_outlook:
         raise EvidenceVerificationError(
-            "Hiring outlook differs from trusted analytics."
+            "Hiring outlook differs from trusted analytics. "
+            + describe_outlook_mismatch(
+                brief.hiring_outlook,
+                expected_outlook,
+            )
         )
 
     expected_notes = build_run_notes(

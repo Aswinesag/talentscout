@@ -387,7 +387,7 @@ def handle_terminal_result(
     analytics_available = (
         not plan_only
         and not retrieval_only
-        and status not in {"failed", "needs_input"}
+        and status != "needs_input"
         and retrieval_available
         and result.get("analytics_status") in {"complete", "limited"}
         and bool(result.get("market_intelligence"))

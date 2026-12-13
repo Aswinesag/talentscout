@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
+from talent_scout.analytics.outlook import OutlookAssessment
 from talent_scout.evidence.catalog import build_evidence_catalog
 from talent_scout.reporting.recommendations import (
     build_recommendations,
@@ -24,6 +25,28 @@ def as_dict(value) -> dict:
         return value
 
     return value.model_dump(mode="json")
+
+
+def outlook_to_brief(outlook: OutlookAssessment) -> BriefOutlook:
+    """Canonical conversion from the trusted analytics outlook.
+
+    This is the single authoritative mapping between the
+    analytics outlook schema and the brief outlook schema. Both
+    report assembly and evidence verification MUST derive the
+    brief outlook through this function so the two sides can
+    never use different representations of the same trusted
+    analytics object. No LLM synthesis or presentation layer may
+    modify the outlook.
+    """
+
+    return BriefOutlook(
+        classification=outlook.outlook,
+        reason=outlook.reason,
+        confidence=outlook.confidence,
+        supporting_posting_count=outlook.supporting_postings,
+        methodology=outlook.methodology,
+        limitations=list(outlook.limitations),
+    )
 
 
 def build_run_notes(
@@ -102,16 +125,7 @@ def build_run_notes(
 def build_outlook(
     intelligence: MarketIntelligence,
 ) -> BriefOutlook:
-    outlook = intelligence.outlook
-
-    return BriefOutlook(
-        classification=outlook.outlook,
-        reason=outlook.reason,
-        confidence=outlook.confidence,
-        supporting_posting_count=outlook.supporting_postings,
-        methodology=outlook.methodology,
-        limitations=list(outlook.limitations),
-    )
+    return outlook_to_brief(intelligence.outlook)
 
 
 def determine_execution_status(

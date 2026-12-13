@@ -309,6 +309,12 @@ class BriefRunNotes(AnalyticsModel):
         if assessed != self.retained_postings:
             raise ValueError("Assessment counts do not reconcile.")
 
+        # Confirmed exact-match postings are a subset of the
+        # postings whose relevance assessment completed; a
+        # confirmed match can never exceed completed assessments.
+        if self.relevant_postings > self.completed_assessments:
+            raise ValueError("Confirmed matches exceed completed assessments.")
+
         return self
 
 
