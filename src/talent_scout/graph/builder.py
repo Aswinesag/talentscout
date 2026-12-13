@@ -8,6 +8,11 @@ from talent_scout.config import Settings, get_settings
 from talent_scout.graph.checkpoint import (
     create_checkpointer,
 )
+from talent_scout.graph.nodes.analytics import (
+    analyze_market_node,
+    extract_skills_node,
+    finalize_intelligence_node,
+)
 from talent_scout.graph.nodes.clarification import (
     clarify,
     unresolved,
@@ -86,6 +91,7 @@ def build_graph(
     checkpointer=None,
     enable_retrieval: bool = False,
     relevance_llm: BaseChatModel | None = None,
+    enable_analytics: bool = False,
 ):
     """Build and compile the TalentScout StateGraph.
 
@@ -117,6 +123,8 @@ def build_graph(
     # -------------------------------------------------
 
     settings = settings or get_settings()
+    if enable_analytics and not enable_retrieval:
+        raise ValueError("Analytics requires the retrieval pipeline.")
 
     relevance_controller = InferenceController(settings)
 
@@ -412,10 +420,86 @@ def build_graph(
     # 12. Configure finalization
     # -------------------------------------------------
 
-    workflow.add_edge(
-        "finalize_retrieval",
-        END,
-    )
+    if enable_analytics:
+
+        def market_node(state: ScoutState) -> dict:
+            return guarded_execution(
+                analyze_market_node,
+                state,
+                "analyze_market",
+            )
+
+        def skills_node(state: ScoutState) -> dict:
+            return guarded_execution(
+                lambda current: extract_skills_node(
+                    current,
+                    relevance_llm,
+                    settings,
+                    relevance_controller,
+                ),
+                state,
+                "extract_skills",
+            )
+
+        def intelligence_node(state: ScoutState) -> dict:
+            return guarded_execution(
+                finalize_intelligence_node,
+                state,
+                "finalize_intelligence",
+            )
+
+        workflow.add_node(
+            "analyze_market",
+            market_node,
+        )
+
+        workflow.add_node(
+            "extract_skills",
+            skills_node,
+        )
+
+        workflow.add_node(
+            "finalize_intelligence",
+            intelligence_node,
+        )
+
+        workflow.add_conditional_edges(
+            "finalize_retrieval",
+            continue_or_end,
+            {
+                "continue": "analyze_market",
+                "end": END,
+            },
+        )
+
+        workflow.add_conditional_edges(
+            "analyze_market",
+            continue_or_end,
+            {
+                "continue": "extract_skills",
+                "end": END,
+            },
+        )
+
+        workflow.add_conditional_edges(
+            "extract_skills",
+            continue_or_end,
+            {
+                "continue": "finalize_intelligence",
+                "end": END,
+            },
+        )
+
+        workflow.add_edge(
+            "finalize_intelligence",
+            END,
+        )
+
+    else:
+        workflow.add_edge(
+            "finalize_retrieval",
+            END,
+        )
 
     # -------------------------------------------------
     # 13. Compile checkpoint-enabled workflow

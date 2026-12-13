@@ -200,6 +200,31 @@ class Settings(BaseSettings):
         le=3000,
     )
 
+    # Phase 3: Skills intelligence
+    skill_batch_size: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+    )
+
+    skill_max_batch_characters: int = Field(
+        default=6000,
+        ge=1000,
+        le=30000,
+    )
+
+    skill_max_model_calls: int = Field(
+        default=120,
+        ge=1,
+        le=500,
+    )
+
+    skill_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+    )
+
     # Persistence
     checkpoint_db_path: str = "artifacts/checkpoints.sqlite"
 

@@ -63,3 +63,18 @@ class ScoutState(TypedDict, total=False):
     duplicates_removed: int
     postings_dropped_due_to_cap: int
     retrieval_statistics: dict
+
+    # Phase 3: Market intelligence
+    market_analytics: dict
+
+    skill_assessments: list[dict]
+
+    skill_inference_statistics: dict
+
+    market_intelligence: dict
+
+    analytics_status: Literal[
+        "running",
+        "complete",
+        "limited",
+    ]
