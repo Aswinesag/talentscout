@@ -127,6 +127,27 @@ def verify_selection(
     if not any(metric.kind == "posting_count" for metric in demand):
         raise EvidenceVerificationError("Demand section must include posting count.")
 
+    # Mandatory demand categories: the narrative cannot omit
+    # identified employers, posting recency, or the leading
+    # observed employer when such evidence exists.
+    for mandatory_kind in ("employer_count", "recent_postings"):
+        if not any(metric.kind == mandatory_kind for metric in demand):
+            raise EvidenceVerificationError(
+                f"Demand section must include {mandatory_kind} evidence."
+            )
+
+    employer_frequencies_exist = any(
+        metric.cohort == "exact_match" and metric.kind == "employer_frequency"
+        for metric in catalog.metrics
+    )
+
+    if employer_frequencies_exist and not any(
+        metric.kind == "employer_frequency" for metric in demand
+    ):
+        raise EvidenceVerificationError(
+            "Demand section must include the leading observed employer."
+        )
+
     compensation_kinds = {metric.kind for metric in compensation}
 
     if "salary_disclosure" not in compensation_kinds:

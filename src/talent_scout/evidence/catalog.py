@@ -47,6 +47,7 @@ def build_metric(
     period: str | None = None,
     lower_bound: float | None = None,
     upper_bound: float | None = None,
+    competency_category: str | None = None,
     limitations: list[str] | None = None,
 ) -> EvidenceMetric:
     return EvidenceMetric(
@@ -62,6 +63,7 @@ def build_metric(
         period=period,
         lower_bound=lower_bound,
         upper_bound=upper_bound,
+        competency_category=competency_category,
         supporting_posting_count=(evidence.supporting_posting_count),
         denominator=evidence.denominator,
         posting_ids=sorted(evidence.posting_ids),
@@ -289,10 +291,11 @@ def build_compensation_metrics(
     disclosed = salary.disclosed_salary_count
 
     disclosure_statement = (
-        f"Employer-disclosed salary information was "
-        f"available in {disclosed} of {total} postings "
-        f"in the {scope} "
-        f"({salary.disclosure_rate:.2f}%)."
+        f"Salary information marked as non-predicted by the "
+        f"data provider was available in {disclosed} of {total} "
+        f"postings in the {scope} "
+        f"({salary.disclosure_rate:.2f}%); provider-reported "
+        "employer provenance is not independently verified."
         if total
         else (f"Salary disclosure could not be measured because the {scope} is empty.")
     )
@@ -353,6 +356,42 @@ def build_compensation_metrics(
         return metrics
 
     currency = distribution.currency
+
+    if distribution.sample_size == 1:
+        metrics.append(
+            build_metric(
+                evidence_id=f"{prefix}.compensation.benchmark",
+                category="compensation",
+                kind="salary_distribution",
+                label="Single observed annual salary midpoint",
+                statement=(
+                    f"One usable salary observation in the {scope} "
+                    f"reports an annual advertised salary midpoint "
+                    f"of {currency} "
+                    f"{format_amount(distribution.median)}. This is "
+                    "a single observed advertisement, not a "
+                    "reliable market salary range."
+                ),
+                value=distribution.median,
+                currency=currency,
+                period=distribution.period,
+                lower_bound=distribution.first_quartile,
+                upper_bound=distribution.third_quartile,
+                evidence=distribution.evidence,
+                confidence=confidence.compensation,
+                limitations=salary.limitations
+                + [
+                    "Identical quartile values from a single "
+                    "observation are mathematically valid "
+                    "descriptive statistics, not a reliable "
+                    "market salary range.",
+                    "Additional compensation evidence is required "
+                    "before publishing a salary band.",
+                ],
+            )
+        )
+
+        return metrics
 
     metrics.append(
         build_metric(
@@ -432,6 +471,7 @@ def build_skill_metrics(
                 ),
                 value=frequency.posting_count,
                 percentage=frequency.frequency_percentage,
+                competency_category=frequency.category,
                 evidence=reference,
                 confidence=confidence.skill_metrics[frequency.canonical_name],
                 limitations=[

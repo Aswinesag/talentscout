@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from talent_scout.analytics.skill_registry import ALIAS_INDEX
+
 VAGUE_LABELS = frozenset(
     {
         "performance",
@@ -35,6 +37,113 @@ TEAM_CONTEXT = re.compile(
     r"\b(?:team|department|division|business unit|group)\b",
     re.IGNORECASE,
 )
+
+
+# Non-actionable contextual phrases: personality adjectives,
+# orientation slogans and business-process noise. These are
+# neither technical competencies nor legitimate domain
+# knowledge, so they are excluded from recommendations.
+CONTEXTUAL_LABELS = frozenset(
+    {
+        "self-driven",
+        "self driven",
+        "self-starter",
+        "self starter",
+        "results-oriented",
+        "results oriented",
+        "detail-oriented",
+        "detail oriented",
+        "goal-oriented",
+        "goal oriented",
+        "data-driven",
+        "data driven",
+        "customer-focused",
+        "customer focused",
+        "team player",
+        "fast-paced",
+        "fast paced",
+        "proactive",
+        "dynamic",
+        "motivated",
+        "passionate",
+        "curious",
+        "flexible",
+        "adaptable",
+        "digital",
+        "modern",
+        "innovative",
+        "strategic",
+        "entrepreneurial",
+        "hands-on",
+    }
+)
+
+
+# Categories whose members are transferable across roles and
+# therefore eligible for general screening recommendations.
+# Domain knowledge remains valid evidence but is presented as
+# a role-specific observation rather than a general screening
+# requirement.
+TRANSFERABLE_CATEGORIES = frozenset(
+    {
+        "technical",
+        "tool",
+        "methodology",
+        "interpersonal",
+        "certification",
+    }
+)
+
+
+def classify_competency(
+    name: str,
+    evidence: str = "",
+    declared_category: str | None = None,
+) -> str:
+    """Classify a skill label into its competency category.
+
+    Returns one of the skill registry categories or the string
+    ``"contextual"`` for non-actionable phrases. Domain-specific
+    knowledge is preserved as ``"domain"`` evidence; it is not
+    treated as a non-competency merely for being domain-bound.
+    """
+
+    label = normalize_label(name)
+
+    if not label:
+        return "contextual"
+
+    if label in VAGUE_LABELS or label in CONTEXTUAL_LABELS:
+        return "contextual"
+
+    if len(label.split()) > 12:
+        return "contextual"
+
+    if declared_category == "contextual":
+        return "contextual"
+
+    if declared_category in {
+        "technical",
+        "tool",
+        "domain",
+        "interpersonal",
+        "methodology",
+        "certification",
+    }:
+        return declared_category
+
+    # Heuristic fallbacks for labels without a declared
+    # extraction category. Registry-known skills keep their
+    # canonical category.
+    definition = ALIAS_INDEX.get(label)
+
+    if definition is not None:
+        return definition.category
+
+    if "certif" in label:
+        return "certification"
+
+    return "domain"
 
 
 COMPETENCY_CONTEXT = re.compile(

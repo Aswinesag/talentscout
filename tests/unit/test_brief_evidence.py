@@ -78,6 +78,13 @@ def catalog():
                 value=6,
             ),
             make_metric(
+                "exact_match.demand.recent",
+                "demand",
+                "recent_postings",
+                count=4,
+                value=4,
+            ),
+            make_metric(
                 "exact_match.compensation.disclosure",
                 "compensation",
                 "salary_disclosure",
@@ -120,6 +127,7 @@ def selection():
         demand_evidence_ids=[
             "exact_match.demand.count",
             "exact_match.demand.employers",
+            "exact_match.demand.recent",
         ],
         compensation_evidence_ids=[
             "exact_match.compensation.disclosure",

@@ -69,6 +69,8 @@ class EvidenceMetric(AnalyticsModel):
     confidence: ConfidenceLevel
     confidence_reasons: list[str]
 
+    competency_category: str | None = None
+
     methodology: str = Field(min_length=1)
     limitations: list[str] = Field(default_factory=list)
 
@@ -153,7 +155,7 @@ class BriefSelection(AnalyticsModel):
 
     demand_evidence_ids: list[str] = Field(
         min_length=1,
-        max_length=4,
+        max_length=6,
     )
 
     compensation_evidence_ids: list[str] = Field(
@@ -256,6 +258,7 @@ class BriefOutlook(AnalyticsModel):
     confidence: ConfidenceLevel
     supporting_posting_count: int = Field(ge=0)
     methodology: str
+    limitations: list[str] = Field(default_factory=list)
 
 
 class BriefClarification(AnalyticsModel):

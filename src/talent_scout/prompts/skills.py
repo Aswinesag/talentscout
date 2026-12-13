@@ -119,5 +119,12 @@ methodology
 certification
 other
 
+Use "domain" for role-specific or industry-specific knowledge
+that is genuine competency evidence. Do not use "other" for
+legitimate domain knowledge.
+
+Use "other" only when a label is competency-adjacent context
+that fits no category.
+
 Return only the requested structured output.
 """

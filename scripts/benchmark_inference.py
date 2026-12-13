@@ -24,7 +24,6 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID
 
 from talent_scout.analytics.aggregation import (
     analyze_market,
@@ -516,6 +515,29 @@ def export_benchmark_artifacts(
 
     comparison = build_comparison(baseline, measured_relevance)
 
+    # Execution completeness is reported independently of
+    # output verification. A verified brief with incomplete
+    # assessment coverage is a limited execution, not a
+    # complete one; deterministic fallback alone does not
+    # make execution incomplete.
+    relevance_complete = len(decisions) == len(workload["postings"]) and all(
+        decision.execution_status == "completed" for decision in decisions
+    )
+
+    skills_complete = all(
+        assessment.execution_status == "completed" for assessment in skill_assessments
+    )
+
+    provider_degradation = getattr(controller, "rate_limit_events", 0) > 0
+
+    if relevance_complete and skills_complete and not provider_degradation:
+        execution_status = "complete"
+    else:
+        execution_status = "limited"
+
+    measured_metrics["execution_status"] = execution_status
+    measured_metrics["provider_degradation"] = provider_degradation
+
     atomic_write_json(
         bench_dir / "benchmark_configuration.json",
         benchmark_configuration(settings, workload["thread_id"], mode),
@@ -588,6 +610,8 @@ def export_benchmark_artifacts(
         f"- Synthesis stage: {timings['synthesis_stage_seconds']}s",
         f"- Total inference wall clock: {timings['total_inference_seconds']}s",
         f"- Brief verified: {verified}",
+        f"- Execution status: {execution_status}",
+        f"- Provider degradation: {provider_degradation}",
         f"- Fallback used: {measured_metrics['fallback_used']}",
         "",
         "## Disclosure",
@@ -614,6 +638,19 @@ def export_benchmark_artifacts(
         ),
     ]
 
+    if execution_status == "limited":
+        report_lines.extend(
+            [
+                "",
+                "## Limitations",
+                "",
+                "This benchmark did not achieve complete assessment "
+                "coverage or experienced provider degradation; it "
+                "must not be interpreted as unconditional functional "
+                "acceptance. Partial artifacts are preserved.",
+            ]
+        )
+
     (bench_dir / "benchmark_report.md").write_text(
         "\n".join(report_lines),
         encoding="utf-8",
@@ -629,9 +666,20 @@ def export_benchmark_artifacts(
 
         return 1
 
+    if execution_status == "limited":
+        print(
+            "VERDICT: LIMITED — brief verified, but execution is "
+            f"incomplete (relevance_complete={relevance_complete}, "
+            f"skills_complete={skills_complete}, "
+            f"provider_degradation={provider_degradation}). "
+            "This is not unconditional functional acceptance."
+        )
+
+        return 0
+
     print(
-        "VERDICT: PASSED — brief verified, fallback used: "
-        f"{measured_metrics['fallback_used']}"
+        "VERDICT: PASSED — EXECUTION COMPLETE — brief verified, "
+        f"fallback used: {measured_metrics['fallback_used']}"
     )
 
     return 0
@@ -682,6 +730,11 @@ def main(argv: list[str] | None = None) -> int:
 
     workload = load_frozen_workload(args.thread_id)
 
+    # Canonical UUID validation happens before any filesystem
+    # path is derived from the supplied identifier, preventing
+    # path traversal through CLI arguments.
+    canonical_thread = workload["thread_id"]
+
     mode = args.reconciliation_mode or settings.inference_reconciliation_mode
 
     if not args.live:
@@ -691,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_dry_run(workload, settings, mode)
 
-    bench_dir = benchmark_directory(args.thread_id)
+    bench_dir = benchmark_directory(canonical_thread)
 
     # The benchmark must not restore previous model-generated
     # assessments and must not touch production checkpoint paths.
@@ -702,8 +755,6 @@ def main(argv: list[str] | None = None) -> int:
             "checkpoint_root": str(bench_dir / "checkpoints"),
         },
     )
-
-    UUID(args.thread_id)
 
     return run_live_benchmark(workload, settings, mode, bench_dir)
 

@@ -134,6 +134,13 @@ class InferenceController:
         self.requests_without_usage = 0
         self.reconciled_requests = 0
 
+        # Historical final charges (E1): every admitted request
+        # contributes exactly once, independent of sliding-window
+        # membership. Window adjustments are counted separately
+        # because pruned reservations cannot adjust the window.
+        self.effective_token_charges = 0
+        self.active_window_adjustments = 0
+
         self.logical_invocations = 0
         self.oversized_records = 0
         self.restored_assessments = 0
@@ -145,10 +152,17 @@ class InferenceController:
         self._stage_counters: dict[str, dict[str, Any]] = {}
 
         # Reservation bookkeeping: task attribution, observed
-        # usage and single-shot reconciliation guards.
+        # usage and single-shot reconciliation guards. The
+        # controller holds strong references to active
+        # reservations so their identity (``id``) cannot be
+        # recycled by the allocator while bookkeeping is pending.
+        self._reservation_objects: dict[int, Reservation] = {}
         self._reservation_tasks: dict[int, InferenceTask | None] = {}
         self._pending_usage: dict[int, dict[str, int]] = {}
-        self._finalized_reservations: set[int] = set()
+        # Finalized reservations keep strong references so a
+        # recycled object id cannot bypass or duplicate the
+        # single-charge guard.
+        self._finalized_reservations: dict[int, Reservation] = {}
         self._diagnostic_index: dict[int, dict[str, Any]] = {}
 
         # Reservation diagnostics (Phase 5.2B).
@@ -407,6 +421,8 @@ class InferenceController:
 
         wait_seconds = time.perf_counter() - admitted_at
 
+        self._reservation_objects[id(reservation)] = reservation
+
         if task is not None:
             stage = self._stage(task)
             stage["reserved_tokens"] += tokens
@@ -503,15 +519,16 @@ class InferenceController:
         stage["requests_with_usage"] += 1
         stage["actual_tokens_reported"] += actual
 
-        for diagnostic in reversed(self.reservation_diagnostics):
-            if id(reservation) in self._finalized_reservations:
-                break
+        # Usage is associated with the admitted reservation by
+        # stable object identity. Matching by token value would
+        # misattribute usage between same-size reservations and
+        # leave other diagnostics with unavailable actuals.
+        diagnostic = self._diagnostic_index.get(id(reservation))
 
-            if diagnostic.get("total_reservation") == reservation.tokens:
-                diagnostic["actual_input_tokens"] = details["input_tokens"]
-                diagnostic["actual_output_tokens"] = details["output_tokens"]
-                diagnostic["actual_total_tokens"] = actual
-                break
+        if diagnostic is not None:
+            diagnostic["actual_input_tokens"] = details["input_tokens"]
+            diagnostic["actual_output_tokens"] = details["output_tokens"]
+            diagnostic["actual_total_tokens"] = actual
 
         self._pending_usage[id(reservation)] = dict(details)
 
@@ -538,11 +555,17 @@ class InferenceController:
         *,
         safety_fallback: bool,
     ) -> bool:
-        """Apply one final charge to an active reservation.
+        """Apply the one final accounting record for a reservation.
 
-        Returns ``False`` when the reservation is no longer in
-        the limiter window (expired or already pruned); no
-        capacity is created in that case.
+        The historical effective charge is always recorded for
+        every admitted request, including reservations whose
+        sliding-window entry was already pruned; window pruning
+        is a capacity mechanism and must not discard accounting.
+
+        Returns ``True`` only when the limiter window was still
+        holding the reservation and its active charge was
+        adjusted; this is reported separately as a window
+        adjustment, not as the accounting record itself.
         """
 
         key = id(reservation)
@@ -554,39 +577,41 @@ class InferenceController:
 
         task = self._reservation_tasks.get(key)
 
-        reconciled = self.limiter.reconcile(
+        window_adjusted = self.limiter.reconcile(
             reservation,
             charge,
             allow_refund=True,
         )
 
-        self._finalized_reservations.add(key)
+        self._finalized_reservations[key] = reservation
 
+        self._reservation_objects.pop(key, None)
         self._pending_usage.pop(key, None)
         self._reservation_tasks.pop(key, None)
 
-        if not reconciled:
-            return False
+        if actual is not None:
+            self.reconciled_requests += 1
 
-        self.reconciled_requests += 1
+        self.effective_token_charges += charge
+        self.active_window_adjustments += int(window_adjusted)
 
         if task is not None:
             self._stage_token_charge(self._stage(task), charge)
 
-        if actual is not None:
-            diagnostic = self._diagnostic_index.pop(key, None)
+        diagnostic = self._diagnostic_index.pop(key, None)
 
-            if diagnostic is not None:
-                diagnostic["effective_charge"] = charge
-                diagnostic["reservation_overhead"] = (
-                    diagnostic["total_reservation"] - charge
-                )
-                diagnostic["estimation_error"] = (
-                    diagnostic["total_reservation"] - actual
-                )
-                diagnostic["safety_fallback"] = safety_fallback
+        if diagnostic is not None:
+            diagnostic["effective_charge"] = charge
+            diagnostic["reservation_overhead"] = (
+                diagnostic["total_reservation"] - charge
+            )
+            diagnostic["estimation_error"] = (
+                diagnostic["total_reservation"] - actual if actual is not None else None
+            )
+            diagnostic["safety_fallback"] = safety_fallback
+            diagnostic["window_adjusted"] = window_adjusted
 
-        return True
+        return window_adjusted
 
     def authorize_reconciliation(
         self,
@@ -647,9 +672,15 @@ class InferenceController:
         pending = self._pending_usage.get(key)
 
         if pending is None:
-            self._finalized_reservations.add(key)
-            self._pending_usage.pop(key, None)
-            self._reservation_tasks.pop(key, None)
+            # No provider usage was observed: the request retains
+            # its original conservative reservation as its final
+            # accounting record.
+            self._apply_charge(
+                reservation,
+                reservation.tokens,
+                None,
+                safety_fallback=True,
+            )
             return False
 
         charge = max(reservation.tokens, pending["total_tokens"])
@@ -739,6 +770,8 @@ class InferenceController:
             "requests_with_usage": self.requests_with_usage,
             "requests_without_usage": self.requests_without_usage,
             "reconciled_requests": self.reconciled_requests,
+            "effective_token_charges": self.effective_token_charges,
+            "active_window_adjustments": self.active_window_adjustments,
             "token_refunds_enabled": self.allow_token_refunds,
             "reconciliation_mode": self.reconciliation_mode,
             "buffered_reconciliation_enabled": (self.buffered_reconciliation_enabled),

@@ -444,6 +444,7 @@ def handle_terminal_result(
         return 0
     if result.get("brief_status") != "verified":
         print("[ERROR] Hiring brief has not been verified.")
+        print("BRIEF NOT VERIFIED: EXECUTION FAILED")
         return 1
     HiringBrief.model_validate(result["hiring_brief"])
     brief_dir = export_brief_artifacts(result, thread_id)
@@ -451,6 +452,19 @@ def handle_terminal_result(
     print_section("HIRING BRIEF ARTIFACTS")
     print(brief_dir.resolve())
     print_section("PHASE 4 EXECUTION: VERIFIED")
+    print("BRIEF VERIFIED")
+    execution_status = result.get("execution_status")
+    if execution_status == "complete":
+        print("EXECUTION COMPLETE")
+    elif execution_status == "limited":
+        print(
+            "EXECUTION LIMITED: assessment coverage was incomplete "
+            "or provider degradation occurred; see brief limitations."
+        )
+    elif execution_status == "failed":
+        print("EXECUTION FAILED")
+    else:
+        print("EXECUTION STATUS: not recorded for this execution.")
     return 0
 
 

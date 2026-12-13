@@ -110,7 +110,83 @@ def build_outlook(
         confidence=outlook.confidence,
         supporting_posting_count=outlook.supporting_postings,
         methodology=outlook.methodology,
+        limitations=list(outlook.limitations),
     )
+
+
+def determine_execution_status(
+    intelligence: MarketIntelligence,
+    *,
+    controller=None,
+) -> str:
+    """Classify execution completeness independently of verification.
+
+    Returns ``"complete"`` only when every retained posting has
+    a completed relevance assessment and every occupational
+    posting has a completed skill assessment. Deterministic
+    fallback synthesis alone does not make execution incomplete;
+    incomplete assessment coverage always does.
+    """
+
+    incomplete = (
+        intelligence.market.context.failed_assessments
+        + intelligence.market.context.pending_assessments
+    )
+
+    skills = intelligence.occupational_skills
+
+    skill_incomplete = skills.failed_assessments + skills.pending_assessments
+
+    degraded = bool(
+        controller is not None and getattr(controller, "rate_limit_events", 0)
+    )
+
+    if incomplete or skill_incomplete or degraded:
+        return "limited"
+
+    return "complete"
+
+
+def execution_limitations(
+    intelligence: MarketIntelligence,
+    *,
+    controller=None,
+) -> list[str]:
+    """Explicit limitations for missing assessments and degradation."""
+
+    limitations = []
+
+    context = intelligence.market.context
+
+    if context.failed_assessments:
+        limitations.append(
+            f"{context.failed_assessments} relevance assessments "
+            "did not complete; their postings are excluded from "
+            "verified analytical evidence."
+        )
+
+    if context.pending_assessments:
+        limitations.append(
+            f"{context.pending_assessments} relevance assessments remain pending."
+        )
+
+    skills = intelligence.occupational_skills
+
+    if skills.failed_assessments or skills.pending_assessments:
+        limitations.append(
+            f"Skill extraction completed for "
+            f"{skills.completed_assessments} of "
+            f"{skills.total_postings} occupational postings; "
+            "skill coverage is incomplete."
+        )
+
+    if controller is not None and getattr(controller, "rate_limit_events", 0):
+        limitations.append(
+            f"{getattr(controller, 'rate_limit_events', 0)} provider "
+            "rate-limit event(s) triggered cooldown handling during execution."
+        )
+
+    return limitations
 
 
 def generate_hiring_brief(
@@ -142,6 +218,13 @@ def generate_hiring_brief(
             "The narrative used verified deterministic "
             "selection rather than successful LLM synthesis."
         )
+
+    limitations.extend(execution_limitations(intelligence, controller=controller))
+
+    execution_status = determine_execution_status(
+        intelligence,
+        controller=controller,
+    )
 
     brief = HiringBrief(
         role=catalog.role,
@@ -178,4 +261,5 @@ def generate_hiring_brief(
         "synthesis_statistics": synthesis.statistics,
         "brief_verification": verification,
         "brief_status": "verified",
+        "execution_status": execution_status,
     }

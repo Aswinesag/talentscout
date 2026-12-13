@@ -133,15 +133,25 @@ def build_market_intelligence(
 
     demand = market.exact_match.demand
 
+    occupational_total = market.occupational.demand.posting_count
+
+    assessment_completeness = (
+        100.0 * occupational_skills.completed_assessments / occupational_total
+        if occupational_total
+        else 0.0
+    )
+
     outlook = classify_outlook(
         exact_count=demand.posting_count,
-        occupational_count=(market.occupational.demand.posting_count),
+        occupational_count=occupational_total,
         unique_employers=demand.unique_employers,
         recent_count=demand.recency.posted_last_7_days,
         coverage=coverage,
         minimum_postings=minimum_postings,
         has_mandatory_constraints=has_mandatory_constraints,
         confidence=exact_confidence.demand.level,
+        employer_concentration=demand.largest_employer_share,
+        assessment_completeness=assessment_completeness,
     )
 
     limitations = list(market.limitations)
