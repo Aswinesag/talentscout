@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from langchain_core.language_models import BaseChatModel
 
 from talent_scout.analytics.aggregation import (
@@ -12,9 +14,18 @@ from talent_scout.analytics.intelligence import (
 from talent_scout.analytics.skill_extraction import extract_skills
 from talent_scout.config import Settings
 from talent_scout.graph.state import ScoutState
+from talent_scout.processing.completeness import verify_assessment_coverage
+from talent_scout.processing.durable_assessments import (
+    CheckpointMismatchError,
+)
 from talent_scout.processing.inference_budget import InferenceBudget
 from talent_scout.processing.inference_controller import (
     InferenceController,
+)
+from talent_scout.processing.recovery import (
+    RecoveryIdentityError,
+    canonical_thread_id,
+    create_skill_store,
 )
 from talent_scout.schemas.analytics import (
     AnalyticsContext,
@@ -23,6 +34,8 @@ from talent_scout.schemas.analytics import (
 from talent_scout.schemas.posting import JobPosting
 from talent_scout.schemas.retrieval import RetrievalStatistics
 from talent_scout.schemas.skills import PostingSkillAssessment
+
+logger = logging.getLogger(__name__)
 
 
 def deserialize_postings(
@@ -99,11 +112,94 @@ def extract_skills_node(
     llm: BaseChatModel,
     settings: Settings,
     controller: InferenceController,
+    config: dict | None = None,
 ) -> dict:
     postings = deserialize_postings(state.get("occupational_postings", []))
 
+    # --------------------------------------------------------
+    # 1. Restore durable skill checkpoint (Phase 5C)
+    # --------------------------------------------------------
+
+    recovery_store = None
+
+    completed: dict[str, PostingSkillAssessment] = {}
+
+    thread_id = None
+
+    if config is not None:
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+
+    warnings = list(state.get("retrieval_warnings", []))
+
+    if settings.enable_durable_recovery and thread_id:
+        try:
+            canonical = canonical_thread_id(thread_id)
+
+        except RecoveryIdentityError:
+            canonical = None
+
+            warnings.append(
+                "Durable skill recovery skipped: "
+                "thread identifier is not a canonical UUID."
+            )
+
+        if canonical:
+            try:
+                store = create_skill_store(
+                    settings.checkpoint_root,
+                    canonical,
+                    settings=settings,
+                    plan=state["search_plan"],
+                    postings=postings,
+                )
+
+                restored = store.restore()
+
+                controller.register_restored(restored)
+
+                completed = dict(store.completed)
+
+                recovery_store = store
+
+                logger.info(
+                    "Durable skill recovery restored %s assessments",
+                    restored,
+                )
+
+            except CheckpointMismatchError as exc:
+                recovery_store = None
+                completed = {}
+
+                warning = f"Durable skill checkpoint rejected: {exc}"
+
+                warnings.append(warning)
+
+                logger.warning("%s", warning)
+
+    # --------------------------------------------------------
+    # 2. Cumulative invocation accounting
+    # --------------------------------------------------------
+    #
+    # Durable reservations from an interrupted execution are
+    # counted before new provider invocations are admitted.
+
+    used_calls = recovery_store.calls_reserved if recovery_store is not None else 0
+
+    if used_calls > settings.skill_max_model_calls:
+        used_calls = settings.skill_max_model_calls
+
+    if recovery_store is not None:
+
+        def durable_reserve() -> None:
+            recovery_store.reserve_call(max_calls=settings.skill_max_model_calls)
+
+    else:
+        durable_reserve = None
+
     budget = InferenceBudget(
         max_calls=settings.skill_max_model_calls,
+        used_calls=used_calls,
+        durable_reserve=durable_reserve,
     )
 
     before = controller.statistics()
@@ -114,6 +210,8 @@ def extract_skills_node(
         settings=settings,
         controller=controller,
         budget=budget,
+        durable_store=recovery_store,
+        completed_assessments=completed,
     )
 
     after = controller.statistics()
@@ -125,6 +223,14 @@ def extract_skills_node(
         "rate_limit_events",
         "successful_requests",
         "failed_requests",
+        "actual_tokens_reported",
+        "requests_with_usage",
+        "requests_without_usage",
+        "reconciled_requests",
+        "logical_invocations",
+        "oversized_records",
+        "restored_assessments",
+        "batch_count",
     )
 
     stage_statistics = {
@@ -135,11 +241,32 @@ def extract_skills_node(
         for key in counters
     }
 
-    completed = sum(item.execution_status == "completed" for item in assessments)
+    stage_statistics["batch_size_distribution"] = after.get(
+        "batch_size_distribution",
+        {},
+    )
+
+    completed_count = sum(item.execution_status == "completed" for item in assessments)
 
     failed = sum(item.execution_status == "failed" for item in assessments)
 
     pending = sum(item.execution_status == "pending" for item in assessments)
+
+    # --------------------------------------------------------
+    # 3. Verify global assessment coverage
+    # --------------------------------------------------------
+
+    coverage_report = verify_assessment_coverage(
+        [posting.posting_id for posting in postings],
+        assessments,
+        require_all_records=False,
+    )
+
+    if coverage_report.missing_ids:
+        warnings.append(
+            f"{len(coverage_report.missing_ids)} postings have no "
+            "skill assessment record."
+        )
 
     return {
         "skill_assessments": [
@@ -148,10 +275,19 @@ def extract_skills_node(
         "skill_inference_statistics": {
             **budget.as_dict(),
             **stage_statistics,
-            "completed_assessments": completed,
+            "completed_assessments": completed_count,
             "failed_assessments": failed,
             "pending_assessments": pending,
+            "assessment_coverage": {
+                "expected": coverage_report.expected,
+                "completed": coverage_report.completed,
+                "failed": coverage_report.failed,
+                "pending": coverage_report.pending,
+                "missing_ids": list(coverage_report.missing_ids),
+                "complete": coverage_report.complete,
+            },
         },
+        "retrieval_warnings": list(dict.fromkeys(warnings)),
     }
 
 
@@ -169,18 +305,49 @@ def finalize_intelligence_node(
 
     has_constraints = bool(plan.work_mode or plan.details)
 
+    occupational_ids = [
+        record["posting_id"] for record in state.get("occupational_postings", [])
+    ]
+
+    # --------------------------------------------------------
+    # Global skill assessment coverage (Phase 5B)
+    # --------------------------------------------------------
+
+    coverage_report = verify_assessment_coverage(
+        occupational_ids,
+        assessments,
+        require_all_records=False,
+    )
+
+    skill_statistics = dict(
+        state.get(
+            "skill_inference_statistics",
+            {},
+        )
+    )
+
+    skill_statistics["assessment_coverage"] = {
+        "expected": coverage_report.expected,
+        "completed": coverage_report.completed,
+        "failed": coverage_report.failed,
+        "pending": coverage_report.pending,
+        "missing_ids": list(coverage_report.missing_ids),
+        "complete": coverage_report.complete,
+    }
+
     intelligence = build_market_intelligence(
         market=market,
         assessments=assessments,
         minimum_postings=plan.minimum_postings,
         has_mandatory_constraints=has_constraints,
-        inference_statistics=state.get(
-            "skill_inference_statistics",
-            {},
-        ),
+        inference_statistics=skill_statistics,
     )
 
     skills = intelligence.occupational_skills
+
+    incomplete_coverage = not coverage_report.complete or bool(
+        coverage_report.missing_ids
+    )
 
     limited = (
         market.context.coverage
@@ -190,6 +357,7 @@ def finalize_intelligence_node(
         }
         or skills.failed_assessments > 0
         or skills.pending_assessments > 0
+        or incomplete_coverage
     )
 
     return {

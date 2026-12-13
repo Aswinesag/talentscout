@@ -52,6 +52,10 @@ class ScoutState(TypedDict, total=False):
     relevance_halted_reason: str | None
     relevance_inference_statistics: dict
 
+    # Durable recovery: retrieval round identity for
+    # per-round relevance checkpoints.
+    relevance_round: int
+
     # Checkpoint-safe serialized records.
     raw_postings: list[dict]
     relevant_postings: list[dict]

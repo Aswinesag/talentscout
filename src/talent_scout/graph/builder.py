@@ -282,6 +282,7 @@ def build_graph(
 
     def relevance_node(
         state: ScoutState,
+        config: RunnableConfig,
     ) -> dict:
         return guarded_execution(
             lambda current: filter_relevant_jobs(
@@ -289,6 +290,7 @@ def build_graph(
                 relevance_llm,
                 settings,
                 controller=relevance_controller,
+                config=config,
             ),
             state,
             "filter_relevance",
@@ -435,13 +437,14 @@ def build_graph(
                 "analyze_market",
             )
 
-        def skills_node(state: ScoutState) -> dict:
+        def skills_node(state: ScoutState, config: RunnableConfig) -> dict:
             return guarded_execution(
                 lambda current: extract_skills_node(
                     current,
                     relevance_llm,
                     settings,
                     relevance_controller,
+                    config=config,
                 ),
                 state,
                 "extract_skills",

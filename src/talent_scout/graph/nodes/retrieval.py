@@ -17,6 +17,10 @@ from talent_scout.processing.assessment_cache import (
     load_completed_assessments,
 )
 from talent_scout.processing.cohorts import build_cohorts
+from talent_scout.processing.completeness import verify_assessment_coverage
+from talent_scout.processing.durable_assessments import (
+    CheckpointMismatchError,
+)
 from talent_scout.processing.inference_budget import (
     InferenceBudget,
 )
@@ -26,6 +30,13 @@ from talent_scout.processing.inference_controller import (
 from talent_scout.processing.query_scheduler import (
     build_query_candidates,
     executed_query_keys,
+)
+from talent_scout.processing.recovery import (
+    RecoveryIdentityError,
+    canonical_thread_id,
+    create_relevance_store,
+    execution_metadata_path,
+    write_execution_metadata,
 )
 from talent_scout.processing.relevance import (
     evaluate_relevance,
@@ -663,17 +674,21 @@ def filter_relevant_jobs(
     llm: BaseChatModel,
     settings: Settings | None = None,
     controller: InferenceController | None = None,
+    config: dict | None = None,
 ) -> dict:
     """
     Classify retrieved postings and construct analytical cohorts.
 
     Guarantees:
-        - Completed assessments are reused.
+        - Completed assessments are reused, including those
+          restored from durable round checkpoints.
         - Failed and pending assessments are not treated
           as completed semantic decisions.
         - The inference budget survives search broadening.
         - The shared controller enforces rate-aware admission.
         - Occupational and exact-match cohorts remain separate.
+        - Assessment coverage is verified against the full
+          expected posting cohort.
     """
 
     settings = settings or get_settings()
@@ -716,25 +731,127 @@ def filter_relevant_jobs(
         if posting_id in posting_ids
     }
 
+    warnings = list(
+        state.get(
+            "retrieval_warnings",
+            [],
+        )
+    )
+
+    # --------------------------------------------------------
+    # 3. Restore durable round checkpoint (Phase 5C)
+    # --------------------------------------------------------
+
+    recovery_store = None
+
+    thread_id = None
+
+    if config is not None:
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+
+    if settings.enable_durable_recovery and thread_id:
+        try:
+            canonical = canonical_thread_id(thread_id)
+
+        except RecoveryIdentityError:
+            canonical = None
+
+            warnings.append(
+                "Durable relevance recovery skipped: "
+                "thread identifier is not a canonical UUID."
+            )
+
+        if canonical:
+            round_index = state.get("relevance_round", 0)
+
+            try:
+                store = create_relevance_store(
+                    settings.checkpoint_root,
+                    canonical,
+                    round_index,
+                    settings=settings,
+                    plan=state["search_plan"],
+                    postings=postings,
+                )
+
+                restored = store.restore()
+
+                controller.register_restored(restored)
+
+                for posting_id, decision in store.completed.items():
+                    if posting_id in posting_ids:
+                        existing_decisions[posting_id] = decision
+
+                recovery_store = store
+
+                logger.info(
+                    "Durable relevance recovery | round=%s | restored=%s",
+                    round_index,
+                    restored,
+                )
+
+            except CheckpointMismatchError as exc:
+                # Incompatible checkpoints are never silently
+                # overwritten; recovery stays disabled for this
+                # round and the incompatibility is reported.
+                recovery_store = None
+
+                warning = f"Durable relevance checkpoint rejected: {exc}"
+
+                warnings.append(warning)
+
+                logger.warning("%s", warning)
+
     pending = [
         posting for posting in postings if posting.posting_id not in existing_decisions
     ]
 
     # --------------------------------------------------------
-    # 3. Restore cumulative inference budget
+    # 4. Restore cumulative inference budget
     # --------------------------------------------------------
     #
     # Search broadening must not reset model-call accounting.
+    # Durable reservations of the interrupted round are added
+    # conservatively on top of previously completed rounds.
+
+    state_calls = state.get(
+        "relevance_model_calls",
+        0,
+    )
+
+    store_reserved = recovery_store.calls_reserved if recovery_store is not None else 0
+
+    used_calls = state_calls + store_reserved
+
+    durable_max_calls = max(
+        1,
+        settings.relevance_max_model_calls - state_calls,
+    )
+
+    halted_reason = state.get(
+        "relevance_halted_reason",
+    )
+
+    if used_calls > settings.relevance_max_model_calls:
+        used_calls = settings.relevance_max_model_calls
+
+        halted_reason = halted_reason or (
+            "Cumulative relevance inference budget exhausted."
+        )
+
+    if recovery_store is not None:
+
+        def durable_reserve() -> None:
+            recovery_store.reserve_call(max_calls=durable_max_calls)
+
+    else:
+        durable_reserve = None
 
     budget = InferenceBudget(
         max_calls=settings.relevance_max_model_calls,
-        used_calls=state.get(
-            "relevance_model_calls",
-            0,
-        ),
-        halted_reason=state.get(
-            "relevance_halted_reason",
-        ),
+        used_calls=used_calls,
+        halted_reason=halted_reason,
+        durable_reserve=durable_reserve,
     )
 
     logger.info(
@@ -748,7 +865,7 @@ def filter_relevant_jobs(
     )
 
     # --------------------------------------------------------
-    # 4. Evaluate unfinished postings
+    # 5. Evaluate unfinished postings
     # --------------------------------------------------------
 
     if pending:
@@ -761,6 +878,7 @@ def filter_relevant_jobs(
             budget=budget,
             max_attempts=(settings.relevance_max_attempts),
             controller=controller,
+            durable_store=recovery_store,
         )
 
         existing_decisions.update(
@@ -768,13 +886,23 @@ def filter_relevant_jobs(
         )
 
     # --------------------------------------------------------
-    # 5. Restore original posting order
+    # 6. Restore original posting order
     # --------------------------------------------------------
 
     ordered_decisions = [existing_decisions[posting.posting_id] for posting in postings]
 
     # --------------------------------------------------------
-    # 6. Construct analytical cohorts
+    # 7. Verify global assessment coverage
+    # --------------------------------------------------------
+
+    coverage_report = verify_assessment_coverage(
+        sorted(posting_ids),
+        ordered_decisions,
+        require_all_records=False,
+    )
+
+    # --------------------------------------------------------
+    # 8. Construct analytical cohorts
     # --------------------------------------------------------
     #
     # Only completed assessments may contribute confirmed
@@ -796,18 +924,17 @@ def filter_relevant_jobs(
     )
 
     # --------------------------------------------------------
-    # 7. Collect relevance execution warnings
+    # 9. Collect relevance execution warnings
     # --------------------------------------------------------
-
-    warnings = list(
-        state.get(
-            "retrieval_warnings",
-            [],
-        )
-    )
 
     if budget.halted_reason:
         warnings.append(budget.halted_reason)
+
+    if coverage_report.missing_ids:
+        warnings.append(
+            f"{len(coverage_report.missing_ids)} postings have no "
+            "relevance assessment record."
+        )
 
     if incomplete_count:
         warnings.append(
@@ -821,7 +948,7 @@ def filter_relevant_jobs(
         warnings.append("Relevance inference budget exhausted.")
 
     # --------------------------------------------------------
-    # 8. Merge cohort and inference statistics
+    # 10. Merge cohort and inference statistics
     # --------------------------------------------------------
 
     cohort_statistics = {
@@ -833,6 +960,14 @@ def filter_relevant_jobs(
         **budget.as_dict(),
         **controller.statistics(),
         **execution_statistics,
+        "assessment_coverage": {
+            "expected": coverage_report.expected,
+            "completed": coverage_report.completed,
+            "failed": coverage_report.failed,
+            "pending": coverage_report.pending,
+            "missing_ids": list(coverage_report.missing_ids),
+            "complete": coverage_report.complete,
+        },
     }
 
     logger.info(
@@ -848,8 +983,29 @@ def filter_relevant_jobs(
         budget.used_calls,
     )
 
+    if recovery_store is not None:
+        write_execution_metadata(
+            execution_metadata_path(
+                settings.checkpoint_root,
+                thread_id,
+            ),
+            {
+                "thread_id": thread_id,
+                "relevance_round": state.get("relevance_round", 0),
+                "hiring_request": state["hiring_request"].model_dump(mode="json"),
+                "search_plan": state["search_plan"].model_dump(mode="json"),
+                "relevance": {
+                    "completed": coverage_report.completed,
+                    "failed": coverage_report.failed,
+                    "pending": coverage_report.pending,
+                    "model_calls": budget.used_calls,
+                    "halted_reason": budget.halted_reason,
+                },
+            },
+        )
+
     # --------------------------------------------------------
-    # 9. Return checkpoint-safe graph state
+    # 11. Return checkpoint-safe graph state
     # --------------------------------------------------------
 
     return {

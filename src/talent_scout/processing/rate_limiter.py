@@ -238,6 +238,49 @@ class RateLimiter:
                 self._clock() + max(0.0, seconds),
             )
 
+    def reconcile(
+        self,
+        reservation: Reservation,
+        actual_tokens: int,
+        *,
+        allow_refund: bool = False,
+    ) -> bool:
+        """
+        Reconcile an active reservation with provider usage.
+
+        Downward adjustment is disabled by default because
+        provider rate-limit accounting may differ from usage.
+        """
+
+        if (
+            isinstance(actual_tokens, bool)
+            or not isinstance(actual_tokens, int)
+            or actual_tokens < 1
+        ):
+            raise ValueError("Actual tokens must be a positive integer.")
+
+        with self._lock:
+            self._prune(self._clock())
+
+            for index, current in enumerate(self._reservations):
+                if current is not reservation:
+                    continue
+
+                charged_tokens = (
+                    actual_tokens
+                    if allow_refund
+                    else max(current.tokens, actual_tokens)
+                )
+
+                self._reservations[index] = Reservation(
+                    timestamp=current.timestamp,
+                    tokens=charged_tokens,
+                )
+
+                return True
+
+            return False
+
     def statistics(self) -> dict:
         with self._lock:
             now = self._clock()

@@ -22,9 +22,15 @@ from talent_scout.evidence.verification import (
 from talent_scout.processing.inference_controller import (
     InferenceController,
 )
+from talent_scout.processing.inference_policy import (
+    InferenceTask,
+)
 from talent_scout.processing.rate_limiter import (
     InferenceWaitExceeded,
     TokenReservationExceeded,
+)
+from talent_scout.processing.structured_inference import (
+    parse_structured_response,
 )
 from talent_scout.prompts.brief import (
     BRIEF_REPAIR_PROMPT,
@@ -89,7 +95,7 @@ def build_synthesis_messages(
     catalog: EvidenceCatalog,
     repair_reason: str | None = None,
 ) -> list:
-    payload = build_synthesis_payload(catalog)
+    payload = build_compact_candidate_payload(catalog)
 
     allowed = {
         metric.evidence_id
@@ -196,6 +202,7 @@ def synthesize_narrative(
             structured = llm.with_structured_output(
                 DiscretionarySelection,
                 method="json_schema",
+                include_raw=True,
             )
         except Exception as exc:
             statistics["failure_types"].append(type(exc).__name__)
@@ -208,9 +215,15 @@ def synthesize_narrative(
                     repair_reason,
                 )
 
+                reservation = None
+
                 if controller is not None:
                     try:
-                        controller.acquire(messages)
+                        reservation = controller.acquire(
+                            messages,
+                            task=InferenceTask.SYNTHESIS,
+                            posting_count=0,
+                        )
                     except (
                         InferenceWaitExceeded,
                         TokenReservationExceeded,
@@ -226,7 +239,18 @@ def synthesize_narrative(
                 try:
                     response = structured.invoke(messages)
 
-                    discretionary = DiscretionarySelection.model_validate(response)
+                    if controller is not None:
+                        controller.register_invocation(1)
+
+                        discretionary = parse_structured_response(
+                            response,
+                            DiscretionarySelection,
+                            controller=controller,
+                            reservation=reservation,
+                        )
+
+                    else:
+                        discretionary = DiscretionarySelection.model_validate(response)
 
                     selection = assemble_selection(
                         discretionary,
@@ -326,3 +350,42 @@ def synthesize_narrative(
         narrative=narrative,
         statistics=statistics,
     )
+
+
+def build_compact_candidate_payload(
+    catalog: EvidenceCatalog,
+) -> dict:
+    metrics = []
+
+    for metric in catalog.metrics:
+        if metric.cohort != "exact_match":
+            continue
+
+        eligible = (
+            metric.category == "demand" and metric.kind != "posting_count"
+        ) or is_actionable_skill(metric)
+
+        if not eligible:
+            continue
+
+        metrics.append(
+            {
+                "id": metric.evidence_id,
+                "category": metric.category,
+                "kind": metric.kind,
+                "label": metric.label,
+                "confidence": metric.confidence,
+                "support": metric.supporting_posting_count,
+                "denominator": metric.denominator,
+                "value": metric.value,
+                "percentage": metric.percentage,
+            }
+        )
+
+    return {
+        "role": catalog.role,
+        "location": catalog.location,
+        "coverage": catalog.coverage,
+        "exact_match_count": catalog.exact_match_count,
+        "metrics": metrics,
+    }

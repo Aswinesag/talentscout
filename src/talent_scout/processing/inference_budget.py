@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -10,6 +11,7 @@ class InferenceBudget:
     max_calls: int
     used_calls: int = 0
     halted_reason: str | None = None
+    durable_reserve: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if self.max_calls < 1:
@@ -30,10 +32,22 @@ class InferenceBudget:
         return self.remaining_calls > 0 and self.halted_reason is None
 
     def consume(self) -> None:
+        """Count one provider invocation before it executes.
+
+        When a durable reservation hook is configured, the
+        reservation is persisted first. A persistence failure
+        or exhausted durable budget raises before the local
+        counter advances, so no provider request can execute
+        without an accounted reservation.
+        """
+
         if not self.available:
             raise InferenceBudgetExhausted(
                 self.halted_reason or "Inference budget exhausted."
             )
+
+        if self.durable_reserve is not None:
+            self.durable_reserve()
 
         self.used_calls += 1
 

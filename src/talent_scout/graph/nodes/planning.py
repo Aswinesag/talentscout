@@ -187,6 +187,19 @@ def plan_search(
     ):
         raise ValueError("Cannot plan an incomplete hiring request.")
 
+    # Recovery fast-path: a seeded, previously validated
+    # search plan is reused without a new provider call.
+    existing_plan = state.get("search_plan")
+
+    if existing_plan is not None:
+        plan = SearchPlan.model_validate(existing_plan)
+
+        return {
+            "search_plan": plan,
+            "status": "ready",
+            "errors": [],
+        }
+
     # -------------------------------------------------
     # 1. Generate structured title variants
     # -------------------------------------------------

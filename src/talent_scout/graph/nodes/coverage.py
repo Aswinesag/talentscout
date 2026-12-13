@@ -131,6 +131,10 @@ def broaden_search(
     return {
         "search_retry_count": retry_count + 1,
         "active_lookback_days": next_lookback,
+        # Search broadening changes the posting collection;
+        # the next relevance round receives its own durable
+        # checkpoint identity.
+        "relevance_round": state.get("relevance_round", 0) + 1,
         "retrieval_warnings": warnings,
         "status": "broadening",
     }

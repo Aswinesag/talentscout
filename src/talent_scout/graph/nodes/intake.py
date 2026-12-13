@@ -12,6 +12,7 @@ from langchain_core.messages import (
 from talent_scout.graph.state import ScoutState
 from talent_scout.prompts.intake import INTAKE_PROMPT
 from talent_scout.schemas.clarification import IntakeResult
+from talent_scout.schemas.request import HiringRequest
 
 VAGUE_VALUES = {
     "",
@@ -172,10 +173,28 @@ def assess_request(
             "errors": ["A non-empty hiring request is required."],
         }
 
+    # Recovery fast-path: a seeded, previously validated
+    # hiring request is reused without a new provider call.
+    # Active clarification rounds must re-assess normally, so
+    # the fast-path applies only to freshly seeded recovery
+    # state with no clarification history.
+    existing = state.get("hiring_request")
+
     history = state.get(
         "clarification_history",
         [],
     )
+
+    if existing is not None and not history and not state.get("clarification_rounds"):
+        request = HiringRequest.model_validate(existing)
+
+        return {
+            "hiring_request": request,
+            "clarification_questions": [],
+            "assumptions": list(state.get("assumptions", [])),
+            "status": "intake",
+            "errors": [],
+        }
 
     payload = {
         "request": raw_request,

@@ -12,6 +12,12 @@ from talent_scout.analytics.export import (
 from talent_scout.config import get_settings
 from talent_scout.graph.builder import build_graph
 from talent_scout.processing.persistence import atomic_write_json
+from talent_scout.processing.recovery import (
+    RecoveryIdentityError,
+    canonical_thread_id,
+    execution_metadata_path,
+    read_execution_metadata,
+)
 from talent_scout.reporting.export import export_brief_artifacts
 from talent_scout.reporting.markdown import render_markdown
 from talent_scout.schemas.brief import HiringBrief
@@ -448,6 +454,128 @@ def handle_terminal_result(
     return 0
 
 
+def run_recovery(args) -> int:
+    """Resume an interrupted execution on its original thread.
+
+    Durable assessment checkpoints under the thread's checkpoint
+    directory are restored by the recovery-enabled nodes; the
+    canonical thread ID is reused so no completed provider work
+    is restarted. Phase 1 state is seeded from execution
+    metadata when available.
+    """
+
+    settings = get_settings()
+
+    try:
+        thread_id = canonical_thread_id(args.resume)
+    except RecoveryIdentityError as exc:
+        print(f"[ERROR] {exc}")
+        return 2
+
+    metadata = read_execution_metadata(
+        execution_metadata_path(
+            settings.checkpoint_root,
+            thread_id,
+        )
+    )
+
+    raw_request = (args.request or "").strip()
+
+    if metadata is not None:
+        raw_request = str(metadata.get("raw_request") or raw_request).strip()
+    elif not raw_request:
+        print(
+            "[ERROR] No execution metadata found for thread "
+            f"{thread_id}. Supply the original hiring request as a "
+            "positional argument to restart Phase 1 explicitly."
+        )
+        return 2
+
+    if metadata is None:
+        print(
+            "[WARNING] No execution metadata found for thread "
+            f"{thread_id}; Phase 1 will be re-executed."
+        )
+
+    if not raw_request:
+        print("[ERROR] Hiring request cannot be empty.")
+        return 2
+
+    recovery_settings = settings.model_copy(
+        update={"enable_durable_recovery": True},
+    )
+
+    graph = build_graph(
+        settings=recovery_settings,
+        enable_retrieval=True,
+        enable_analytics=True,
+        enable_brief=True,
+    )
+
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+        },
+        "recursion_limit": 50,
+    }
+
+    initial_state = {
+        "raw_request": raw_request,
+        "clarification_questions": [],
+        "clarification_history": [],
+        "clarification_rounds": 0,
+        "assumptions": [],
+        "errors": [],
+        "status": "intake",
+    }
+
+    if metadata is not None:
+        if metadata.get("hiring_request"):
+            initial_state["hiring_request"] = metadata["hiring_request"]
+
+        if metadata.get("search_plan"):
+            initial_state["search_plan"] = metadata["search_plan"]
+
+    print(f"\nResuming thread ID: {thread_id}")
+
+    result = graph.invoke(
+        initial_state,
+        config=config,
+    )
+
+    while result.get("__interrupt__"):
+        interruption = result["__interrupt__"][0].value
+
+        if interruption.get("kind") != "clarification":
+            print("[ERROR] Unknown interruption type.")
+            return 1
+
+        print_section(f"CLARIFICATION ROUND {interruption['round']}")
+
+        answers = []
+
+        for index, question in enumerate(
+            interruption["questions"],
+            start=1,
+        ):
+            print(f"\n{index}. {question}")
+            answers.append(input("> ").strip())
+
+        print("\nResuming checkpointed execution...")
+        print(f"Thread ID: {thread_id}")
+
+        result = graph.invoke(
+            Command(resume=answers),
+            config=config,
+        )
+
+    return handle_terminal_result(
+        result,
+        thread_id,
+        require_brief=True,
+    )
+
+
 def main() -> int:
     configure_logging()
 
@@ -479,6 +607,17 @@ def main() -> int:
         action="store_true",
         help="Skip final hiring brief generation.",
     )
+
+    modes.add_argument(
+        "--resume",
+        metavar="THREAD_ID",
+        help=(
+            "Resume a previously interrupted execution using its "
+            "canonical thread ID. Completed assessments are restored "
+            "from durable checkpoints; completed provider work is "
+            "never restarted."
+        ),
+    )
     args = parser.parse_args()
 
     print_section("TALENTSCOUT | TALENT MARKET RESEARCH AGENT")
@@ -492,6 +631,16 @@ def main() -> int:
         if args.analytics_only
         else "Phase 4 - Verified Hiring Brief"
     )
+
+    if args.resume:
+        try:
+            return run_recovery(args)
+        except (KeyboardInterrupt, EOFError):
+            print("\nExecution cancelled.")
+            return 130
+        except Exception as exc:
+            print(f"[ERROR] Execution failed: {type(exc).__name__}")
+            return 1
 
     try:
         raw_request = (

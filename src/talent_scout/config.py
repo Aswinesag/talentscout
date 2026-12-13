@@ -228,6 +228,11 @@ class Settings(BaseSettings):
     # Persistence
     checkpoint_db_path: str = "artifacts/checkpoints.sqlite"
 
+    # Phase 5C: durable assessment recovery
+    enable_durable_recovery: bool = False
+
+    checkpoint_root: str = "artifacts/checkpoints"
+
     @model_validator(mode="after")
     def validate_search_limits(self) -> "Settings":
         if not (
