@@ -18,6 +18,7 @@ def generate_brief_node(
     config: RunnableConfig,
     llm,
     controller,
+    settings=None,
 ) -> dict:
     thread_id = config["configurable"]["thread_id"]
 
@@ -27,6 +28,7 @@ def generate_brief_node(
             thread_id,
             llm=llm,
             controller=controller,
+            settings=settings,
         )
 
     except EvidenceVerificationError as exc:

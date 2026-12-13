@@ -7,6 +7,17 @@ historical research thread. The production orchestration model
 (``openai/gpt-oss-120b``) remains the synthesis model; only
 relevance assessment and skill extraction use the candidate.
 
+Hybrid model profiles: ``--skill-model`` and ``--synthesis-model``
+override the skill-extraction and report-synthesis models per
+stage. Without overrides the candidate model performs both
+relevance assessment and skill extraction (legacy single-candidate
+behavior) and the production orchestration model remains the
+synthesis model; the relevance candidate is never implicitly
+promoted to synthesis. Hybrid profiles persist artifacts under an
+isolated ``+skill-<model>``/``+synthesis-<model>`` directory
+suffix and record per-stage model identities and per-model
+invocation accounting.
+
 The utility reuses the existing production model factory, Pydantic
 schemas, structured inference, relevance pipeline, skill extraction,
 evidence verification and brief assembly. No production prompts,
@@ -100,6 +111,8 @@ from talent_scout.processing.relevance import (  # noqa: E402
 from talent_scout.providers.llm import (  # noqa: E402
     create_llm,
     create_relevance_llm,
+    create_skill_llm,
+    create_synthesis_llm,
 )
 from talent_scout.reporting.assembler import generate_hiring_brief  # noqa: E402
 from talent_scout.schemas.analytics import AnalyticsContext  # noqa: E402
@@ -136,35 +149,58 @@ CONSTRAINT_FIELDS = (
 )
 
 MAX_REJECTED_EVIDENCE_SAMPLES = 10
+MAX_EMPTY_RESPONSE_SAMPLES = 10
 
 
 class RecordingLLM:
     """Provider-boundary recorder around the candidate model.
 
-    Captures every structured-output invocation so evidence
-    acceptance, identity consistency and token usage can be
-    measured with the production validation functions. All other
-    attribute access is delegated unchanged; the wrapped model
-    remains the real production factory output.
+    Captures every structured-output invocation attempt so
+    evidence acceptance, identity consistency, token usage and
+    invocation accounting can be measured with the production
+    validation functions. Failed attempts are recorded with a
+    sanitized exception type name only; provider error bodies are
+    never persisted. All other attribute access is delegated
+    unchanged; the wrapped model remains the real production
+    factory output.
     """
 
     def __init__(self, inner):
         self._inner = inner
         self.invocations = []
+        self.attempts = []
 
     def with_structured_output(self, schema, **kwargs):
         structured = self._inner.with_structured_output(schema, **kwargs)
         recorder = self
+        schema_name = getattr(schema, "__name__", str(schema))
 
         class _RecordedStructured:
             def invoke(self, messages):
-                result = structured.invoke(messages)
+                try:
+                    result = structured.invoke(messages)
+                except Exception as error:
+                    recorder.attempts.append(
+                        {
+                            "schema": schema_name,
+                            "outcome": "failed",
+                            "error_type": type(error).__name__,
+                        },
+                    )
+                    raise
+                recorder.attempts.append(
+                    {
+                        "schema": schema_name,
+                        "outcome": "success",
+                        "error_type": None,
+                    },
+                )
                 recorder.invocations.append(
                     {
                         "schema": schema,
                         "result": result,
                         "messages": messages,
-                    }
+                    },
                 )
                 return result
 
@@ -283,6 +319,8 @@ def summarize_invocations(
     parsed_batches = 0
     schema_valid_batches = 0
     identity_mismatches = []
+    empty_response_batches = 0
+    empty_response_samples = []
     constraint_assessments = 0
     missing_constraints = 0
     requirement_assessments = 0
@@ -330,7 +368,26 @@ def summarize_invocations(
         else:
             returned_ids = [extraction.posting_id for extraction in parsed.extractions]
 
-        if sorted(filter(None, requested_ids)) != sorted(returned_ids):
+        if not returned_ids:
+            # Schema-valid response with no records: a semantic
+            # failure that production validation rejects. Distinct
+            # from an identity mismatch (wrong or missing IDs on a
+            # non-empty response).
+            empty_response_batches += 1
+
+            if len(empty_response_samples) < MAX_EMPTY_RESPONSE_SAMPLES:
+                empty_response_samples.append(
+                    {
+                        "schema": getattr(
+                            invocation["schema"],
+                            "__name__",
+                            str(invocation["schema"]),
+                        ),
+                        "requested": requested_ids,
+                    },
+                )
+
+        elif sorted(filter(None, requested_ids)) != sorted(returned_ids):
             identity_mismatches.append(
                 {
                     "requested": requested_ids,
@@ -418,6 +475,8 @@ def summarize_invocations(
         "schema_valid_batches": schema_valid_batches,
         "identity_mismatch_count": len(identity_mismatches),
         "identity_mismatches": identity_mismatches[:10],
+        "empty_response_batches": empty_response_batches,
+        "empty_response_samples": empty_response_samples,
         "constraint_assessments": constraint_assessments,
         "missing_constraints": missing_constraints,
         "requirement_assessments": requirement_assessments,
@@ -435,6 +494,40 @@ def summarize_invocations(
             "responses_reported": provider_time_reported,
         },
     }
+
+
+def build_accounting(candidate, planned_batches: int | None = None) -> dict:
+    """Sanitized invocation accounting across all HTTP attempts.
+
+    Accepts a single candidate or a list of candidates (hybrid
+    profiles record one recorded model per analytical stage).
+    Candidates that do not expose per-attempt records (minimal
+    test doubles) contribute empty accounting rather than failing.
+    """
+
+    candidates = (
+        list(candidate) if isinstance(candidate, (list, tuple)) else [candidate]
+    )
+
+    attempts = [
+        attempt for entry in candidates for attempt in getattr(entry, "attempts", [])
+    ]
+
+    successful = sum(len(getattr(entry, "invocations", [])) for entry in candidates)
+
+    failed = [attempt for attempt in attempts if attempt["outcome"] == "failed"]
+
+    accounting = {
+        "http_attempts": len(attempts),
+        "successful_responses": successful,
+        "failed_requests": len(failed),
+        "failure_types": dict(Counter(a["error_type"] for a in failed)),
+    }
+
+    if planned_batches is not None:
+        accounting["planned_batches"] = planned_batches
+
+    return accounting
 
 
 def decision_summary(decisions) -> dict:
@@ -515,15 +608,43 @@ def skill_summary(skill_assessments) -> dict:
     }
 
 
+def evaluation_profile_suffix(
+    model_id: str,
+    skill_model: str,
+    synthesis_model: str,
+    orchestration_model: str,
+    skill_override: bool = False,
+    synthesis_override: bool = False,
+) -> str:
+    """Artifact-directory suffix isolating hybrid model profiles.
+
+    Single-model profiles (skill model equal to the relevance
+    candidate, default synthesis model) keep the historical
+    directory naming unchanged. Any explicit per-task override
+    isolates the profile's artifacts.
+    """
+
+    suffix = ""
+
+    if skill_model != model_id or skill_override:
+        suffix += f"+skill-{skill_model.replace('/', '_')}"
+
+    if synthesis_model != orchestration_model or synthesis_override:
+        suffix += f"+synthesis-{synthesis_model.replace('/', '_')}"
+
+    return suffix
+
+
 def evaluation_directory(
     output_root: Path,
     model: str,
     stage: str,
     thread_id: str,
+    profile_suffix: str = "",
 ) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
 
-    slug = model.replace("/", "_")
+    slug = model.replace("/", "_") + profile_suffix
 
     path = output_root / slug / stage / f"{thread_id}_{stamp}"
 
@@ -542,47 +663,88 @@ def acceptance_verdict(stage: str, metrics: dict) -> tuple[str, list[str]]:
 
     decisions = metrics["relevance"]
 
-    if decisions["completed"] == 0 and not decisions["failed_ids"]:
+    unresolved = decisions["failed_ids"] + decisions["pending_ids"]
+
+    if decisions["completed"] == 0 and not unresolved:
         failures.append("No relevance assessments were evaluated.")
 
-    if decisions["failed_ids"]:
-        failures.append(f"Unresolved assessment failures: {decisions['failed_ids']}")
+        return "FAILED", failures
 
-    if decisions["pending_ids"]:
-        failures.append(f"Pending (unresolved) assessments: {decisions['pending_ids']}")
+    if unresolved:
+        if metrics.get("stopped_reason"):
+            failures.append(
+                "Genuine provider stopping condition reached: "
+                f"{metrics['stopped_reason']}",
+            )
+
+            return "FAILED", failures
+
+        failures.append(
+            "Incomplete assessment coverage: "
+            f"{len(decisions['failed_ids'])} failed, "
+            f"{len(decisions['pending_ids'])} pending of "
+            f"{metrics['posting_count']} postings.",
+        )
+
+        return "LIMITED", failures
 
     inference = metrics["inference"]
 
     if inference["parsed_batches"] == 0:
         failures.append("No structured batch parsed successfully.")
 
+        return "FAILED", failures
+
     if inference["schema_valid_batches"] < inference["parsed_batches"]:
         failures.append("Structured batches failed schema validation.")
+
+        return "FAILED", failures
 
     if inference["identity_mismatch_count"]:
         failures.append("Posting identity inconsistencies were detected.")
 
+        return "FAILED", failures
+
+    if inference["empty_response_batches"]:
+        failures.append(
+            "Model returned "
+            f"{inference['empty_response_batches']} schema-valid but "
+            "empty structured responses that production semantic "
+            "validation rejected.",
+        )
+
+        return "FAILED", failures
+
     if stage in {"quality", "benchmark"}:
         skills = metrics["skills"]
 
-        if skills["completed"] < skills["expected"]:
+        if not skills or skills["completed"] < skills["expected"]:
             failures.append("Skill extraction did not complete.")
+
+            return "LIMITED", failures
 
     if stage == "benchmark":
         if not metrics["brief_verification"].get("verified"):
             failures.append("Hiring brief verification failed.")
+
+            return "FAILED", failures
 
         if metrics["execution_status"] != "complete":
             failures.append(
                 "Execution status is "
                 f"{metrics['execution_status']!r}, not complete; a "
                 "verified deterministic fallback with incomplete "
-                "analytics is not full model acceptance."
+                "analytics is not full model acceptance.",
             )
 
-    verdict = "PASSED" if not failures else "FAILED"
+            return "LIMITED", failures
 
-    return verdict, failures
+    accounting = metrics.get("invocation_accounting", {})
+
+    if accounting.get("failed_requests"):
+        return "PASSED_WITH_RECOVERY", failures
+
+    return "PASSED", failures
 
 
 def write_result(path: Path, payload: dict) -> None:
@@ -592,6 +754,10 @@ def write_result(path: Path, payload: dict) -> None:
 def print_summary(payload: dict, verdict: str, failures: list[str]) -> None:
     print("\nEvaluation summary:")
     print(f"  model           : {payload['model_id']}")
+    print(f"  skill model     : {payload.get('skill_model_id', payload['model_id'])}")
+    print(
+        f"  synthesis model : {payload.get('synthesis_model_id', payload['model_id'])}"
+    )
     print(f"  stage           : {payload['stage']}")
     print(f"  postings        : {payload['posting_count']}")
     print(
@@ -611,6 +777,11 @@ def print_summary(payload: dict, verdict: str, failures: list[str]) -> None:
         f"{payload['inference']['evidence_accepted']} accepted, "
         f"{payload['inference']['evidence_rejected']} rejected"
     )
+
+    empty_responses = payload["inference"].get("empty_response_batches", 0)
+
+    if empty_responses:
+        print(f"  empty responses : {empty_responses} (schema-valid, no records)")
     print(
         "  tokens          : "
         f"{payload['inference']['token_usage']['total_tokens']} total "
@@ -621,6 +792,20 @@ def print_summary(payload: dict, verdict: str, failures: list[str]) -> None:
 
     if payload.get("stopped_reason"):
         print(f"  stopped         : {payload['stopped_reason']}")
+
+    if payload.get("limited_reason"):
+        print(f"  limited         : {payload['limited_reason']}")
+
+    accounting = payload.get("invocation_accounting") or {}
+
+    if accounting:
+        print(
+            "  provider calls  : "
+            f"{accounting.get('successful_responses', 0)} succeeded, "
+            f"{accounting.get('failed_requests', 0)} failed of "
+            f"{accounting.get('http_attempts', 0)} attempts "
+            f"({accounting.get('planned_batches', 0)} planned batches)"
+        )
 
     if payload.get("failure"):
         print(f"  failure         : {payload['failure']}")
@@ -634,6 +819,54 @@ def print_summary(payload: dict, verdict: str, failures: list[str]) -> None:
         print(f"\nEvaluation artifacts written to: {payload['output_dir']}")
 
 
+def refresh_inference_metrics(
+    metrics: dict,
+    candidates,
+    controllers,
+    postings_by_id: dict,
+    planned_batches: int | None = None,
+) -> None:
+    """Recompute combined invocation metrics across model profiles.
+
+    Duplicate candidate objects (single-model profiles reuse the
+    relevance candidate for skills) are deduplicated so recorded
+    invocations are never double-counted.
+    """
+
+    unique = list(dict.fromkeys(entry for entry in candidates if entry is not None))
+
+    live_controllers = [entry for entry in controllers if entry is not None]
+
+    invocations = [
+        invocation
+        for entry in unique
+        for invocation in getattr(entry, "invocations", [])
+    ]
+
+    metrics["inference"] = summarize_invocations(
+        invocations,
+        postings_by_id,
+    )
+
+    metrics["inference"]["request_count"] = len(invocations)
+
+    metrics["rate_limit_events"] = sum(
+        int(getattr(entry, "rate_limit_events", 0)) for entry in live_controllers
+    )
+
+    metrics["invocation_accounting"] = build_accounting(
+        unique,
+        planned_batches=planned_batches,
+    )
+
+    per_model = {"relevance": build_accounting(unique[0])} if unique else {}
+
+    if len(unique) > 1:
+        per_model["skills"] = build_accounting(unique[1])
+
+    metrics["per_model_accounting"] = per_model
+
+
 def run_optional_stages(
     stage: str,
     metrics: dict,
@@ -643,10 +876,27 @@ def run_optional_stages(
     candidate,
     candidate_settings,
     controller: InferenceController,
-    plan_summary: dict,
-    relevance_call_count: int,
+    skill_candidate=None,
+    skill_controller: InferenceController | None = None,
 ):
-    """Run skill extraction and benchmark analytics when relevant."""
+    """Run skill extraction and benchmark analytics when relevant.
+
+    Successful bounded adaptive recovery (for example splitting a
+    rejected batch into smaller batches) is legitimate production
+    behavior; response counts may legitimately differ from the
+    planned batch count and are never treated as a stopping
+    condition.
+
+    ``skill_candidate`` and ``skill_controller`` default to the
+    relevance candidate and controller (legacy single-model
+    behavior); hybrid profiles pass the resolved skill model.
+    """
+
+    if skill_candidate is None:
+        skill_candidate = candidate
+
+    if skill_controller is None:
+        skill_controller = controller
 
     skill_assessments = []
 
@@ -662,9 +912,9 @@ def run_optional_stages(
 
         skill_assessments = extract_skills(
             postings=confirmed,
-            llm=candidate,
+            llm=skill_candidate,
             settings=candidate_settings,
-            controller=controller,
+            controller=skill_controller,
             budget=InferenceBudget(
                 max_calls=candidate_settings.skill_max_model_calls,
             ),
@@ -674,6 +924,17 @@ def run_optional_stages(
         metrics["skills"]["stage_seconds"] = round(
             time.perf_counter() - skills_started,
             3,
+        )
+
+        skill_statistics = dict(
+            skill_controller.stage_statistics(InferenceTask.SKILLS),
+        )
+
+        metrics["skill_inference_statistics"] = skill_statistics
+
+        benchmark.atomic_write_json(
+            Path(metrics["output_dir"]) / "skill_inference_statistics.json",
+            skill_statistics,
         )
 
     if stage == "benchmark":
@@ -686,15 +947,6 @@ def run_optional_stages(
             controller,
             Path(metrics["output_dir"]),
         )
-    else:
-        # Bounded stages: relevance never exceeds its planned
-        # batches; skill extraction is bounded by its own budget.
-        planned_calls = plan_summary["batch_count"]
-        if relevance_call_count > planned_calls:
-            metrics["stopped_reason"] = (
-                "Relevance request count exceeded the planned "
-                f"batch count ({relevance_call_count} > {planned_calls})."
-            )
 
     return skill_assessments
 
@@ -705,10 +957,29 @@ def run_stage(
     thread_id: str,
     live: bool,
     output_root: Path,
+    skill_model_id: str | None = None,
+    synthesis_model_id: str | None = None,
 ) -> int:
     started = time.perf_counter()
 
     settings = get_settings()
+
+    # Hybrid profile resolution: explicit CLI overrides win. The
+    # skill model defaults to the candidate itself (legacy
+    # single-candidate behavior); the synthesis model defaults to
+    # the production orchestration model and never falls back to
+    # the relevance candidate.
+    skill_override = (skill_model_id or "").strip()
+
+    synthesis_override = (synthesis_model_id or "").strip()
+
+    effective_skill_model = skill_override or model_id
+
+    effective_synthesis_model = (
+        synthesis_override
+        or (getattr(settings, "synthesis_model", "") or "").strip()
+        or settings.groq_model
+    )
 
     workload = benchmark.load_frozen_workload(thread_id)
 
@@ -729,11 +1000,22 @@ def run_stage(
     decisions = []
     skill_assessments = []
     stopped_exit_code = None
+    skill_candidate = None
+    skill_controller = None
+    synthesis_controller = None
 
     metrics = {
         "schema_version": 1,
         "utility": "evaluate_candidate_model",
         "model_id": model_id,
+        "skill_model_id": effective_skill_model,
+        "synthesis_model_id": effective_synthesis_model,
+        "model_profile": {
+            "orchestration": settings.groq_model,
+            "relevance": model_id,
+            "skills": effective_skill_model,
+            "synthesis": effective_synthesis_model,
+        },
         "stage": stage,
         "mode": "live" if live else "dry_run",
         "thread_id": thread_id,
@@ -754,6 +1036,7 @@ def run_stage(
         "rate_limit_events": 0,
         "wall_clock_seconds": None,
         "stopped_reason": None,
+        "limited_reason": None,
         "failure": None,
         "output_dir": None,
         "acceptance": {"verdict": "NOT_EVALUATED", "failures": []},
@@ -775,25 +1058,70 @@ def run_stage(
             model_id,
             stage,
             thread_id,
+            profile_suffix=evaluation_profile_suffix(
+                model_id,
+                effective_skill_model,
+                effective_synthesis_model,
+                settings.groq_model,
+                skill_override=bool(skill_override),
+                synthesis_override=bool(synthesis_override),
+            ),
         )
 
         metrics["output_dir"] = str(output_dir)
 
         # The candidate model replaces only the analytical model.
         # The orchestration model remains the production default.
-        candidate_settings = settings.model_copy(
-            update={
-                "relevance_model": model_id,
-                "enable_durable_recovery": False,
-                "checkpoint_root": str(output_dir / "checkpoints"),
-            },
-        )
+        updates = {
+            "relevance_model": model_id,
+            "enable_durable_recovery": False,
+            "checkpoint_root": str(output_dir / "checkpoints"),
+        }
+
+        if effective_skill_model != model_id:
+            updates["skill_model"] = effective_skill_model
+
+        if synthesis_override:
+            updates["synthesis_model"] = effective_synthesis_model
+
+        candidate_settings = settings.model_copy(update=updates)
 
         candidate = RecordingLLM(
             create_relevance_llm(candidate_settings),
         )
 
         controller = InferenceController(candidate_settings)
+
+        # Hybrid profiles resolve a separate recorded skill model
+        # with a model-scoped controller that still shares the
+        # conservative provider admission window; single-model
+        # profiles reuse the relevance candidate and controller
+        # unchanged.
+        if effective_skill_model == model_id:
+            skill_candidate = candidate
+            skill_controller = controller
+        else:
+            skill_candidate = RecordingLLM(
+                create_skill_llm(candidate_settings),
+            )
+
+            skill_controller = InferenceController(
+                candidate_settings,
+                limiter=getattr(controller, "limiter", None),
+                model_name=effective_skill_model,
+            )
+
+        # Benchmark synthesis: an explicitly configured synthesis
+        # model gets its own model-scoped controller; the legacy
+        # orchestration model keeps the shared controller.
+        if effective_synthesis_model == model_id or not synthesis_override:
+            synthesis_controller = controller
+        else:
+            synthesis_controller = InferenceController(
+                candidate_settings,
+                limiter=getattr(controller, "limiter", None),
+                model_name=effective_synthesis_model,
+            )
 
         relevance_budget = InferenceBudget(
             max_calls=settings.relevance_max_model_calls,
@@ -812,8 +1140,6 @@ def run_stage(
         )
 
         relevance_elapsed = time.perf_counter() - relevance_started
-
-        relevance_call_count = len(candidate.invocations)
 
         metrics["relevance"] = decision_summary(decisions)
         metrics["relevance"]["stage_seconds"] = round(
@@ -843,12 +1169,6 @@ def run_stage(
                 {decision.reason for decision in unresolved if decision.reason},
             )
 
-            metrics["stopped_reason"] = (
-                "Relevance assessment incomplete for "
-                f"{len(unresolved)} of {len(subset)} postings: "
-                + " | ".join(reasons[:3])
-            )
-
             cooldown_stop = any(
                 marker in reason.casefold()
                 for reason in reasons
@@ -861,20 +1181,46 @@ def run_stage(
                 )
             )
 
-            stopped_exit_code = 2 if cooldown_stop else 1
+            if cooldown_stop:
+                metrics["stopped_reason"] = (
+                    "Relevance assessment incomplete for "
+                    f"{len(unresolved)} of {len(subset)} postings: "
+                    + " | ".join(reasons[:3])
+                )
 
-            metrics["inference"] = summarize_invocations(
-                candidate.invocations,
-                postings_by_id,
-            )
+                stopped_exit_code = 2
 
-            metrics["inference"]["request_count"] = len(candidate.invocations)
+                logger.warning(
+                    "Evaluation stopped: %s",
+                    metrics["stopped_reason"],
+                )
+            else:
+                # Bounded recovery could not complete every
+                # assessment: a limited evaluation, not a halt.
+                metrics["limited_reason"] = (
+                    "Relevance assessment incomplete for "
+                    f"{len(unresolved)} of {len(subset)} postings: "
+                    + " | ".join(reasons[:3])
+                )
 
-            metrics["rate_limit_events"] = int(
-                getattr(controller, "rate_limit_events", 0)
-            )
+        refresh_inference_metrics(
+            metrics,
+            [candidate, skill_candidate],
+            [controller, skill_controller, synthesis_controller],
+            postings_by_id,
+            planned_batches=plan_summary["batch_count"],
+        )
 
-            logger.warning("Evaluation stopped: %s", metrics["stopped_reason"])
+        relevance_statistics = dict(
+            controller.stage_statistics(InferenceTask.RELEVANCE),
+        )
+
+        metrics["relevance_inference_statistics"] = relevance_statistics
+
+        benchmark.atomic_write_json(
+            output_dir / "relevance_inference_statistics.json",
+            relevance_statistics,
+        )
 
         skill_assessments = []
 
@@ -888,21 +1234,16 @@ def run_stage(
                 candidate,
                 candidate_settings,
                 controller,
-                plan_summary,
-                relevance_call_count,
+                skill_candidate=skill_candidate,
+                skill_controller=skill_controller,
             )
 
-            metrics["inference"] = summarize_invocations(
-                candidate.invocations,
+            refresh_inference_metrics(
+                metrics,
+                [candidate, skill_candidate],
+                [controller, skill_controller, synthesis_controller],
                 postings_by_id,
-            )
-
-            metrics["inference"]["request_count"] = len(
-                candidate.invocations,
-            )
-
-            metrics["rate_limit_events"] = int(
-                getattr(controller, "rate_limit_events", 0)
+                planned_batches=plan_summary["batch_count"],
             )
 
     except InferenceWaitExceeded as error:
@@ -912,9 +1253,13 @@ def run_stage(
 
         metrics["stopped_reason"] = stopped_reason
 
+        stopped_exit_code = 2
+
         if "candidate" in locals():
-            metrics["inference"] = summarize_invocations(
-                candidate.invocations,
+            refresh_inference_metrics(
+                metrics,
+                [candidate, skill_candidate],
+                [controller, skill_controller, synthesis_controller],
                 postings_by_id,
             )
 
@@ -928,10 +1273,18 @@ def run_stage(
     except Exception as error:  # noqa: BLE001 - partial-result capture
         metrics["failure"] = (f"{type(error).__name__}: {error}")[:300]
 
-        metrics["inference"] = summarize_invocations(
-            candidate.invocations if "candidate" in locals() else [],
-            postings_by_id,
-        )
+        if "candidate" in locals():
+            refresh_inference_metrics(
+                metrics,
+                [candidate, skill_candidate],
+                [controller, skill_controller, synthesis_controller],
+                postings_by_id,
+            )
+        else:
+            metrics["inference"] = summarize_invocations(
+                [],
+                postings_by_id,
+            )
 
         metrics["relevance"] = decision_summary(decisions)
 
@@ -962,7 +1315,7 @@ def run_stage(
     if metrics.get("stopped_reason"):
         return stopped_exit_code if stopped_exit_code is not None else 2
 
-    return 0 if verdict == "PASSED" else 1
+    return 0 if verdict in {"PASSED", "PASSED_WITH_RECOVERY"} else 1
 
 
 def finish_dry_run(
@@ -996,6 +1349,8 @@ def finish_dry_run(
     print(f"  request     : {metrics['request']}")
     print(f"  stage       : {stage}")
     print(f"  model       : {model_id}")
+    print(f"  skill model : {metrics['skill_model_id']}")
+    print(f"  synthesis   : {metrics['synthesis_model_id']}")
     print(f"  postings    : {metrics['posting_count']}")
     print(f"  posting IDs : {metrics['posting_ids']}")
     print(f"  reference   : {metrics['reference_verdicts']}")
@@ -1017,8 +1372,8 @@ def finish_dry_run(
 
     if stage == "benchmark":
         print(
-            "Synthesis: production orchestration model "
-            f"({settings.groq_model}) with verified brief export."
+            "Synthesis: resolved synthesis model "
+            f"({metrics['synthesis_model_id']}) with verified brief export."
         )
 
     print("\nProvider requests issued: 0 (dry-run)")
@@ -1035,8 +1390,22 @@ def run_benchmark_analytics(
     candidate_settings,
     controller: InferenceController,
     output_dir: Path,
+    skill_controller: InferenceController | None = None,
+    synthesis_controller: InferenceController | None = None,
 ) -> None:
-    """Deterministic analytics plus verified brief for the benchmark."""
+    """Deterministic analytics plus verified brief for the benchmark.
+
+    ``skill_controller`` carries skill-stage telemetry (hybrid
+    profiles use a model-scoped controller); ``synthesis_controller``
+    scopes brief-synthesis admission and accounting to the resolved
+    synthesis model. Both default to the legacy shared controller.
+    """
+
+    if skill_controller is None:
+        skill_controller = controller
+
+    if synthesis_controller is None:
+        synthesis_controller = controller
 
     postings = workload["postings"]
 
@@ -1079,7 +1448,7 @@ def run_benchmark_analytics(
         minimum_postings=workload["plan"].minimum_postings,
         has_mandatory_constraints=has_constraints,
         inference_statistics=dict(
-            controller.stage_statistics(InferenceTask.SKILLS),
+            skill_controller.stage_statistics(InferenceTask.SKILLS),
         ),
     )
 
@@ -1092,15 +1461,23 @@ def run_benchmark_analytics(
         "clarification_history": [],
     }
 
-    # The orchestration model remains the production default; the
-    # candidate replaces analytical inference only.
-    orchestration_llm = create_llm(get_settings())
+    # The synthesis model is honored whenever explicitly configured;
+    # legacy single-candidate runs keep the production orchestration
+    # factory path unchanged.
+    explicit_synthesis = (
+        getattr(candidate_settings, "synthesis_model", "") or ""
+    ).strip()
+
+    if explicit_synthesis:
+        orchestration_llm = create_synthesis_llm(candidate_settings)
+    else:
+        orchestration_llm = create_llm(get_settings())
 
     brief_result = generate_hiring_brief(
         state,
         workload["thread_id"],
         llm=orchestration_llm,
-        controller=controller,
+        controller=synthesis_controller,
     )
 
     metrics["brief_verification"] = brief_result.get(
@@ -1162,6 +1539,24 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parser.add_argument(
+        "--skill-model",
+        default=None,
+        help=(
+            "Optional skill-extraction model override for hybrid "
+            "profiles (default: resolved skill configuration)."
+        ),
+    )
+
+    parser.add_argument(
+        "--synthesis-model",
+        default=None,
+        help=(
+            "Optional report-synthesis model override for hybrid "
+            "profiles (default: the production orchestration model)."
+        ),
+    )
+
+    parser.add_argument(
         "--thread-id",
         default=FROZEN_THREAD_DEFAULT,
         help=(
@@ -1199,6 +1594,8 @@ def main(argv: list[str] | None = None) -> int:
         thread_id=args.thread_id,
         live=args.live,
         output_root=Path(args.output_root),
+        skill_model_id=args.skill_model,
+        synthesis_model_id=args.synthesis_model,
     )
 
 

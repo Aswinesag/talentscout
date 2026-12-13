@@ -90,6 +90,37 @@ Only raise `RELEVANCE_TOKENS_PER_MINUTE` and
 contract actually supports. This profile does not guarantee
 completion under free-tier provider quotas.
 
+## Model allocation profiles
+
+Tasks can use different models via `RELEVANCE_MODEL`,
+`SKILL_MODEL` and `SYNTHESIS_MODEL`. Unset settings inherit the
+legacy allocation (skills follow `RELEVANCE_MODEL`, synthesis
+follows `GROQ_MODEL`).
+
+> **Experimental.** The hybrid profile below has not completed
+> live validation. Do not treat it as production-ready.
+
+```env
+# Experimental hybrid profile
+GROQ_MODEL=openai/gpt-oss-120b      # orchestration + synthesis
+RELEVANCE_MODEL=qwen/qwen3.8-27b    # relevance assessment
+SKILL_MODEL=openai/gpt-oss-20b      # skill extraction
+```
+
+Notes:
+
+- Separate model identifiers do **not** guarantee independent
+  provider quotas. Admission accounting shares one conservative
+  limiter across models; a provider-reported cooldown blocks all
+  tasks regardless of model.
+- Model identity is part of every durable assessment fingerprint.
+  Switching models invalidates cached assessments for the affected
+  task; resuming a run with a different model profile re-runs
+  those assessments rather than restoring incompatible results.
+- No automatic model fallback exists. A provider failure under one
+  model produces limited execution; it never retries with another
+  model.
+
 ## Constraints that are never relaxed
 
 - Provider limits must match the provider's real supported

@@ -96,6 +96,12 @@ class ScoutState(TypedDict, total=False):
         "failed",
     ]
 
+    # Sanitized task-to-model allocation recorded by the reporting
+    # assembler. Declared explicitly: LangGraph drops undeclared
+    # keys from node updates, which previously lost this metadata
+    # before it reached the worker and artifact manifest.
+    model_allocation: dict[str, str] | None
+
     # Phase 5.2C: monotonic stage wall-clock timings (seconds),
     # keyed by pipeline stage.
     stage_timings: dict[str, float]

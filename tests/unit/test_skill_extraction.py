@@ -286,3 +286,56 @@ def test_fabricated_evidence_rejected():
 
     assert result[0].skills == []
     assert result[0].rejected_mentions == 1
+
+
+def test_empty_structured_response_fails_after_bounded_recovery():
+    """Reproduce the Qwen Stage 2 skill-extraction failure offline.
+
+    The candidate model returned schema-valid SkillExtractionBatch
+    payloads with an empty extractions list (HTTP 200, no posting
+    records at all). Production semantic validation must reject
+    every attempt, retry within the bounded attempt loop, split a
+    multi-posting batch, and finally record failed assessments --
+    never invent extractions or accept the empty response.
+    """
+
+    model = Mock()
+    model.invoke.return_value = SkillExtractionBatch(extractions=[])
+
+    result = extract_skill_batch(
+        [posting("a")],
+        model,
+        InferenceBudget(max_calls=4),
+        Mock(),
+    )
+
+    assert result[0].execution_status == "failed"
+    assert result[0].skills == []
+    assert result[0].failure_reason == "Unexpected internal failure: ValueError."
+    assert model.invoke.call_count == 2
+
+    # A two-posting batch must additionally exercise the bounded
+    # adaptive split before both postings are recorded as failed.
+    model.reset_mock()
+
+    pair_result = extract_skill_batch(
+        [posting("a"), posting("b")],
+        model,
+        InferenceBudget(max_calls=12),
+        Mock(),
+    )
+
+    assert [item.execution_status for item in pair_result] == ["failed", "failed"]
+
+    assert all(
+        item.failure_reason == "Unexpected internal failure: ValueError."
+        for item in pair_result
+    )
+
+    # 2 pair attempts + 2 attempts per split half.
+    assert model.invoke.call_count == 6
+
+
+def test_validate_empty_extractions_rejected():
+    with pytest.raises(ValueError, match="extraction count"):
+        validate_extraction_batch(SkillExtractionBatch(extractions=[]), [posting("a")])

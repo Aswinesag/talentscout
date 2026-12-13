@@ -43,11 +43,13 @@ from talent_scout.graph.routing import (
 )
 from talent_scout.graph.state import ScoutState
 from talent_scout.processing.inference_controller import (
-    InferenceController,
+    ModelControllerRegistry,
 )
 from talent_scout.providers.llm import (
     create_llm,
     create_relevance_llm,
+    create_skill_llm,
+    create_synthesis_llm,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,6 +127,8 @@ def build_graph(
     relevance_llm: BaseChatModel | None = None,
     enable_analytics: bool = False,
     enable_brief: bool = False,
+    skill_llm: BaseChatModel | None = None,
+    synthesis_llm: BaseChatModel | None = None,
 ):
     """Build and compile the TalentScout StateGraph.
 
@@ -147,6 +151,14 @@ def build_graph(
             Optional independently injected relevance
             classification model.
 
+        skill_llm:
+            Optional independently injected skill
+            extraction model.
+
+        synthesis_llm:
+            Optional independently injected report
+            synthesis model.
+
     Returns:
         Compiled LangGraph workflow.
     """
@@ -162,7 +174,25 @@ def build_graph(
     if enable_brief and not enable_analytics:
         raise ValueError("Hiring brief generation requires market analytics.")
 
-    relevance_controller = InferenceController(settings)
+    # Model-aware admission registry: one conservative shared
+    # quota scope for all resolved models, with per-model
+    # controllers so telemetry and rate-limit attribution stay
+    # scoped to the model that served each request. Tasks that
+    # resolve to the same model share one controller instance,
+    # preserving legacy single-controller behavior exactly.
+    model_controllers = ModelControllerRegistry(settings)
+
+    relevance_controller = model_controllers.controller_for(
+        settings.resolved_relevance_model(),
+    )
+
+    skill_controller = model_controllers.controller_for(
+        settings.resolved_skill_model(),
+    )
+
+    synthesis_controller = model_controllers.controller_for(
+        settings.resolved_synthesis_model(),
+    )
 
     injected_llm = llm is not None
 
@@ -294,6 +324,25 @@ def build_graph(
 
     if relevance_llm is None:
         relevance_llm = llm if injected_llm else create_relevance_llm(settings)
+
+    # Task-specific analytical models. Explicit injection wins.
+    # Legacy behavior is preserved exactly: when no task-specific
+    # model is configured, skill extraction and report synthesis
+    # reuse the relevance model instance. A configured SKILL_MODEL
+    # or SYNTHESIS_MODEL constructs an independent task model.
+    if skill_llm is None:
+        if settings.skill_model.strip():
+            skill_llm = create_skill_llm(settings)
+
+        else:
+            skill_llm = relevance_llm
+
+    if synthesis_llm is None:
+        if settings.synthesis_model.strip():
+            synthesis_llm = create_synthesis_llm(settings)
+
+        else:
+            synthesis_llm = relevance_llm
 
     # -------------------------------------------------
     # 7. Phase 2 node wrappers
@@ -478,9 +527,9 @@ def build_graph(
             return timed_execution(
                 lambda current: extract_skills_node(
                     current,
-                    relevance_llm,
+                    skill_llm,
                     settings,
-                    relevance_controller,
+                    skill_controller,
                     config=config,
                 ),
                 state,
@@ -543,7 +592,7 @@ def build_graph(
             def reporting_node(state: ScoutState, config: RunnableConfig) -> dict:
                 return timed_execution(
                     lambda current: generate_brief_node(
-                        current, config, relevance_llm, relevance_controller
+                        current, config, synthesis_llm, synthesis_controller, settings
                     ),
                     state,
                     "generate_hiring_brief",

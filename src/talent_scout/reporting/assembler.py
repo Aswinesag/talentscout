@@ -241,7 +241,13 @@ def generate_hiring_brief(
     thread_id: str,
     llm=None,
     controller=None,
+    settings=None,
 ) -> dict:
+    if settings is None:
+        from talent_scout.config import get_settings
+
+        settings = get_settings()
+
     intelligence = MarketIntelligence.model_validate(state["market_intelligence"])
 
     catalog = build_evidence_catalog(intelligence)
@@ -309,4 +315,7 @@ def generate_hiring_brief(
         "brief_verification": verification,
         "brief_status": "verified",
         "execution_status": execution_status,
+        # Sanitized task-to-model allocation for this run; model
+        # identifiers only, never credentials.
+        "model_allocation": settings.effective_model_allocation(),
     }

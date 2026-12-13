@@ -416,6 +416,7 @@ class ResearchWorker:
                 "brief_verification",
                 "brief_status",
                 "execution_status",
+                "model_allocation",
                 "market_intelligence",
                 "status",
                 "errors",

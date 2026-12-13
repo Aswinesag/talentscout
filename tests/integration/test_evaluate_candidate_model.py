@@ -207,6 +207,7 @@ class FakeCandidateLLM:
         self.script = list(script or [])
         self.drop_last = drop_last
         self.calls = 0
+        self.attempts = []
 
     def with_structured_output(self, schema, **kwargs):
         recorder = self
@@ -219,9 +220,30 @@ class FakeCandidateLLM:
                     result = recorder.script.pop(0)
 
                     if isinstance(result, Exception):
+                        recorder.attempts.append(
+                            {
+                                "outcome": "failed",
+                                "error_type": type(result).__name__,
+                            },
+                        )
+
                         raise result
 
+                    recorder.attempts.append(
+                        {
+                            "outcome": "success",
+                            "error_type": None,
+                        },
+                    )
+
                     return result
+
+                recorder.attempts.append(
+                    {
+                        "outcome": "success",
+                        "error_type": None,
+                    },
+                )
 
                 payload = json.loads(messages[-1].content)
 
@@ -586,7 +608,7 @@ def test_provider_cooldown_stops_evaluation(
     assert result["relevance"]["completed"] == 0
 
 
-def test_incomplete_batch_fails_acceptance(
+def test_incomplete_batch_is_limited_not_failed(
     frozen_thread,
     monkeypatch,
     tmp_path,
@@ -606,7 +628,12 @@ def test_incomplete_batch_fails_acceptance(
 
     result = load_result(tmp_path, evaluation)
 
-    assert result["acceptance"]["verdict"] == "FAILED"
+    assert result["acceptance"]["verdict"] == "LIMITED"
+
+    assert result["limited_reason"], (
+        "Incomplete coverage without a genuine halt must be reported "
+        "as a limited evaluation, not a failure or acceptance."
+    )
 
     assert result["relevance"]["pending_ids"], (
         "Unresolved posting must remain pending, not be invented."
@@ -769,3 +796,529 @@ def test_reference_disagreements_are_recorded(
         }
         for item in disagreements
     )
+
+
+def http_400_error():
+    """Real provider exception shape for a rejected batch request."""
+
+    import httpx
+    from groq import APIStatusError
+
+    request = httpx.Request(
+        "POST",
+        "https://api.groq.com/openai/v1/chat/completions",
+    )
+
+    response = httpx.Response(
+        400,
+        request=request,
+    )
+
+    return APIStatusError(
+        "Provider request rejected.",
+        response=response,
+        body=None,
+    )
+
+
+def test_recovered_http_400_reports_pass_with_recovery(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    """A rejected batch recovered by bounded adaptive splitting.
+
+    The Stage 1 live run recorded exactly this shape: one planned
+    batch of three, one failed HTTP 400 request, then two successful
+    split responses completing all three assessments. Successful
+    bounded recovery must never be reported as a stopping condition.
+    """
+
+    llm = FakeCandidateLLM(script=[http_400_error()])
+
+    install_live_doubles(monkeypatch, evaluation, llm)
+
+    exit_code = evaluation.main(
+        ["--stage", "compatibility", "--thread-id", frozen_thread, "--live"],
+    )
+
+    assert exit_code == 0
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["acceptance"]["verdict"] == "PASSED_WITH_RECOVERY"
+
+    assert result["acceptance"]["failures"] == []
+
+    assert not result["stopped_reason"], (
+        "Successful adaptive recovery must not be recorded as a "
+        "genuine stopping condition."
+    )
+
+    assert not result["limited_reason"]
+
+    assert result["relevance"]["completed"] == 3
+
+    assert result["relevance"]["failed_ids"] == []
+
+    assert result["relevance"]["pending_ids"] == []
+
+    accounting = result["invocation_accounting"]
+
+    assert accounting["planned_batches"] == 1
+
+    assert accounting["http_attempts"] == 3
+
+    assert accounting["successful_responses"] == 2
+
+    assert accounting["failed_requests"] == 1
+
+    assert accounting["failure_types"] == {"APIStatusError": 1}
+
+
+def test_invocation_accounting_reconciles_on_clean_run(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    install_live_doubles(monkeypatch, evaluation, FakeCandidateLLM())
+
+    exit_code = evaluation.main(
+        ["--stage", "compatibility", "--thread-id", frozen_thread, "--live"],
+    )
+
+    assert exit_code == 0
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["acceptance"]["verdict"] == "PASSED"
+
+    accounting = result["invocation_accounting"]
+
+    assert accounting["planned_batches"] == 1
+
+    assert accounting["http_attempts"] == 1
+
+    assert accounting["successful_responses"] == 1
+
+    assert accounting["failed_requests"] == 0
+
+    assert accounting["failure_types"] == {}
+
+    assert (
+        accounting["successful_responses"] + accounting["failed_requests"]
+        == accounting["http_attempts"]
+    )
+
+    output_dirs = sorted(
+        (tmp_path / "artifacts" / "evaluation").rglob(
+            "relevance_inference_statistics.json",
+        ),
+    )
+
+    assert output_dirs, (
+        "Per-stage inference statistics must be persisted so token "
+        "reservations can be reconciled against reported usage."
+    )
+
+    statistics = json.loads(output_dirs[0].read_text(encoding="utf-8"))
+
+    assert statistics["successful_batches"] == 1
+
+    assert statistics["failed_batches"] == 0
+
+    assert statistics["attempted_batches"] == 1
+
+    assert statistics["planned_batches"] == 1
+
+
+def test_empty_skill_responses_are_not_identity_mismatches(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    """Stage 2 failure mode: schema-valid but empty extractions.
+
+    The Stage 2 live run recorded four HTTP-200, schema-valid skill
+    responses whose parsed extractions list was empty. Those are
+    semantic failures that production validation rejects -- they must
+    be reported as empty structured responses, not as posting
+    identity mismatches, and must still fail acceptance.
+    """
+
+    class EmptySkillLLM(FakeCandidateLLM):
+        def with_structured_output(self, schema, **kwargs):
+            if schema is SkillExtractionBatch:
+                recorder = self
+
+                class _EmptySkills:
+                    def invoke(self, messages):
+                        recorder.calls += 1
+
+                        recorder.attempts.append(
+                            {
+                                "outcome": "success",
+                                "error_type": None,
+                            },
+                        )
+
+                        return SkillExtractionBatch(extractions=[])
+
+                return _EmptySkills()
+
+            return super().with_structured_output(schema, **kwargs)
+
+    install_live_doubles(monkeypatch, evaluation, EmptySkillLLM())
+
+    exit_code = evaluation.main(
+        ["--stage", "quality", "--thread-id", frozen_thread, "--live"],
+    )
+
+    assert exit_code == 1
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["acceptance"]["verdict"] == "FAILED"
+
+    assert result["inference"]["empty_response_batches"] > 0
+
+    assert result["inference"]["identity_mismatch_count"] == 0
+
+    failures = result["acceptance"]["failures"]
+
+    assert any("empty structured responses" in item for item in failures), failures
+
+    assert not any("identity inconsistencies" in item for item in failures)
+
+    assert result["skills"]["completed"] < result["skills"]["expected"]
+
+
+def install_hybrid_doubles(
+    monkeypatch,
+    evaluation,
+    relevance_llm,
+    skill_llm,
+    synthesis_llm=None,
+):
+    """Provider doubles for explicit hybrid model profiles."""
+
+    monkeypatch.setattr(
+        evaluation,
+        "create_relevance_llm",
+        lambda settings: relevance_llm,
+    )
+
+    monkeypatch.setattr(
+        evaluation,
+        "create_skill_llm",
+        lambda settings: skill_llm,
+    )
+
+    if synthesis_llm is not None:
+        monkeypatch.setattr(
+            evaluation,
+            "create_synthesis_llm",
+            lambda settings: synthesis_llm,
+        )
+
+    def hybrid_controller(settings, limiter=None, model_name=None):
+        return InferenceController(
+            settings,
+            limiter
+            or RateLimiter(
+                tokens_per_minute=10**9,
+                requests_per_minute=10**9,
+            ),
+            model_name=model_name,
+        )
+
+    monkeypatch.setattr(evaluation, "InferenceController", hybrid_controller)
+
+
+def test_hybrid_skill_model_override_is_honored(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    """Hybrid quality profile: candidate relevance, override skills."""
+
+    relevance_llm = FakeCandidateLLM()
+    skill_llm = FakeCandidateLLM()
+
+    install_hybrid_doubles(
+        monkeypatch,
+        evaluation,
+        relevance_llm,
+        skill_llm,
+    )
+
+    seen = {}
+
+    def skill_factory(settings):
+        seen["skill_model"] = settings.skill_model
+
+        return skill_llm
+
+    monkeypatch.setattr(evaluation, "create_skill_llm", skill_factory)
+
+    exit_code = evaluation.main(
+        [
+            "--stage",
+            "quality",
+            "--thread-id",
+            frozen_thread,
+            "--model",
+            "qwen/qwen3.8-27b",
+            "--skill-model",
+            "openai/gpt-oss-20b",
+            "--live",
+        ],
+    )
+
+    assert exit_code == 0
+
+    assert seen["skill_model"] == "openai/gpt-oss-20b"
+
+    assert relevance_llm.calls > 0
+
+    assert skill_llm.calls > 0
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["skill_model_id"] == "openai/gpt-oss-20b"
+
+    assert result["model_profile"]["relevance"] == "qwen/qwen3.8-27b"
+
+    assert result["model_profile"]["skills"] == "openai/gpt-oss-20b"
+
+    assert result["skills"]["completed"] == 6
+
+    assert result["acceptance"]["verdict"] == "PASSED"
+
+
+def test_hybrid_artifacts_are_profile_isolated(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    install_hybrid_doubles(
+        monkeypatch,
+        evaluation,
+        FakeCandidateLLM(),
+        FakeCandidateLLM(),
+    )
+
+    evaluation.main(
+        [
+            "--stage",
+            "quality",
+            "--thread-id",
+            frozen_thread,
+            "--skill-model",
+            "openai/gpt-oss-20b",
+            "--live",
+        ],
+    )
+
+    result = load_result(tmp_path, evaluation)
+
+    output_dir = result["output_dir"].replace("\\", "/")
+
+    assert "+skill-openai_gpt-oss-20b" in output_dir
+
+    assert (tmp_path / "artifacts" / "evaluation").exists()
+
+
+def test_hybrid_per_model_accounting_reconciles(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    relevance_llm = FakeCandidateLLM()
+    skill_llm = FakeCandidateLLM()
+
+    install_hybrid_doubles(
+        monkeypatch,
+        evaluation,
+        relevance_llm,
+        skill_llm,
+    )
+
+    evaluation.main(
+        [
+            "--stage",
+            "quality",
+            "--thread-id",
+            frozen_thread,
+            "--skill-model",
+            "openai/gpt-oss-20b",
+            "--live",
+        ],
+    )
+
+    result = load_result(tmp_path, evaluation)
+
+    per_model = result["per_model_accounting"]
+
+    assert set(per_model) == {"relevance", "skills"}
+
+    relevance_attempts = per_model["relevance"]["http_attempts"]
+    skill_attempts = per_model["skills"]["http_attempts"]
+
+    assert relevance_attempts == len(relevance_llm.attempts)
+    assert skill_attempts == len(skill_llm.attempts)
+
+    combined = result["invocation_accounting"]
+
+    assert combined["http_attempts"] == relevance_attempts + skill_attempts
+
+    assert combined["successful_responses"] == (
+        per_model["relevance"]["successful_responses"]
+        + per_model["skills"]["successful_responses"]
+    )
+
+    # Relevance and skill invocations must never be double-counted.
+    assert combined["http_attempts"] == result["inference"]["request_count"]
+
+
+def test_single_candidate_mode_keeps_legacy_behavior(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    """Without overrides the candidate performs skills extraction."""
+
+    candidate = FakeCandidateLLM()
+
+    def fail_skill_factory(settings):
+        raise AssertionError(
+            "create_skill_llm must not be called in single-candidate mode."
+        )
+
+    monkeypatch.setattr(evaluation, "create_skill_llm", fail_skill_factory)
+
+    install_live_doubles(monkeypatch, evaluation, candidate)
+
+    exit_code = evaluation.main(
+        [
+            "--stage",
+            "quality",
+            "--thread-id",
+            frozen_thread,
+            "--model",
+            "qwen/qwen3.8-27b",
+            "--live",
+        ],
+    )
+
+    assert exit_code == 0
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["skill_model_id"] == "qwen/qwen3.8-27b"
+
+    assert "skills" not in result["per_model_accounting"]
+
+    assert "+skill-" not in result["output_dir"].replace("\\", "/")
+
+
+def test_hybrid_synthesis_override_is_honored(
+    frozen_thread,
+    monkeypatch,
+    tmp_path,
+    evaluation,
+):
+    """Benchmark synthesis uses the explicit synthesis model only."""
+
+    synthesis_llm = FakeCandidateLLM()
+
+    install_hybrid_doubles(
+        monkeypatch,
+        evaluation,
+        FakeCandidateLLM(),
+        FakeCandidateLLM(),
+        synthesis_llm,
+    )
+
+    seen = {}
+
+    def synthesis_factory(settings):
+        seen["synthesis_model"] = settings.synthesis_model
+
+        return synthesis_llm
+
+    monkeypatch.setattr(evaluation, "create_synthesis_llm", synthesis_factory)
+
+    def fail_orchestration(settings):
+        raise AssertionError(
+            "create_llm must not be used when a synthesis override is set."
+        )
+
+    monkeypatch.setattr(evaluation, "create_llm", fail_orchestration)
+
+    evaluation.main(
+        [
+            "--stage",
+            "benchmark",
+            "--thread-id",
+            frozen_thread,
+            "--synthesis-model",
+            "openai/gpt-oss-120b",
+            "--live",
+        ],
+    )
+
+    assert seen["synthesis_model"] == "openai/gpt-oss-120b"
+
+    result = load_result(tmp_path, evaluation)
+
+    assert result["synthesis_model_id"] == "openai/gpt-oss-120b"
+
+    assert result["model_profile"]["synthesis"] == "openai/gpt-oss-120b"
+
+    assert "+synthesis-" in result["output_dir"].replace("\\", "/")
+
+
+def test_hybrid_dry_run_never_calls_providers(
+    frozen_thread,
+    monkeypatch,
+    evaluation,
+    capsys,
+):
+    def fail(*args, **kwargs):
+        raise AssertionError("Provider factory called during dry-run.")
+
+    monkeypatch.setattr(evaluation, "create_relevance_llm", fail)
+    monkeypatch.setattr(evaluation, "create_skill_llm", fail)
+    monkeypatch.setattr(evaluation, "create_synthesis_llm", fail)
+    monkeypatch.setattr(evaluation, "create_llm", fail)
+
+    exit_code = evaluation.main(
+        [
+            "--stage",
+            "quality",
+            "--thread-id",
+            frozen_thread,
+            "--skill-model",
+            "openai/gpt-oss-20b",
+            "--synthesis-model",
+            "openai/gpt-oss-120b",
+        ],
+    )
+
+    assert exit_code == 0
+
+    output = capsys.readouterr().out
+
+    assert "Provider requests issued: 0 (dry-run)" in output
+
+    assert "skill model : openai/gpt-oss-20b" in output
+
+    assert "synthesis   : openai/gpt-oss-120b" in output

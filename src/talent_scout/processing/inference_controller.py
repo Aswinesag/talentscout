@@ -89,8 +89,14 @@ class InferenceController:
         limiter: RateLimiter | None = None,
         *,
         allow_token_refunds: bool = False,
+        model_name: str | None = None,
     ) -> None:
         self.settings = settings
+
+        # Resolved provider model identity served by this
+        # controller. Used for sanitized rate-limit attribution
+        # and model-level telemetry; never for credentials.
+        self.model_name = (model_name or "").strip() or None
 
         self.limiter = limiter or RateLimiter(
             tokens_per_minute=(settings.relevance_tokens_per_minute),
@@ -803,7 +809,11 @@ class InferenceController:
 
         diagnostic: dict[str, Any] = {
             "task": str(task) if task is not None else None,
-            "model": getattr(self.settings, "relevance_model", "")
+            # Attribution prefers the controller's resolved model
+            # identity; the legacy settings fallback preserves the
+            # historical behavior for unscoped controllers.
+            "model": self.model_name
+            or getattr(self.settings, "relevance_model", "")
             or getattr(
                 self.settings,
                 "groq_model",
@@ -879,4 +889,109 @@ class InferenceController:
             "rate_limit_diagnostics": list(
                 self.rate_limit_diagnostics,
             ),
+        }
+
+
+class ModelControllerRegistry:
+    """Model-aware admission registry over one conservative quota scope.
+
+    Groq rate limits apply per organization; the applicable
+    organization-level token and request allowances cannot be
+    safely partitioned by model identifier. Until an explicit
+    model-scoped quota policy is configured, every resolved model
+    shares a single admission window so separate model IDs can
+    never bypass shared organization limits. A cooldown registered
+    by any model therefore blocks every model — the conservative
+    interpretation of an unknown or provider-wide cooldown.
+
+    Each resolved model receives its own
+    :class:`InferenceController` instance so task-level telemetry,
+    reconciliation state and rate-limit attribution stay scoped to
+    the model that actually served the requests. Model-level
+    telemetry is the per-controller view; aggregation across
+    models sums each controller exactly once, so nothing is
+    double-counted. Tasks resolving to the same model share one
+    controller instance.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        limiter: RateLimiter | None = None,
+    ) -> None:
+        self.settings = settings
+
+        # Shared admission window: one limiter for every model.
+        # Constructed lazily so an injected limiter (tests) or the
+        # configured relevance allowance is reused exactly once.
+        self._shared_limiter = limiter
+
+        self._controllers: dict[str, InferenceController] = {}
+
+    def controller_for(self, model_name: str) -> InferenceController:
+        """Return the shared controller for one resolved model."""
+
+        key = (model_name or "").strip()
+
+        if not key:
+            raise ValueError("Resolved model name cannot be empty.")
+
+        if self._shared_limiter is None:
+            # One admission window for every model: constructed
+            # once from the configured allowance and reused by
+            # all controllers so shared organization limits can
+            # never be bypassed by separate model identifiers.
+            self._shared_limiter = RateLimiter(
+                tokens_per_minute=(self.settings.relevance_tokens_per_minute),
+                requests_per_minute=(self.settings.relevance_requests_per_minute),
+                max_wait_seconds=(self.settings.relevance_max_wait_seconds),
+            )
+
+        if key not in self._controllers:
+            self._controllers[key] = InferenceController(
+                self.settings,
+                self._shared_limiter,
+                model_name=key,
+            )
+
+        return self._controllers[key]
+
+    @property
+    def models(self) -> list[str]:
+        """Resolved models with at least one admitted invocation."""
+
+        return sorted(self._controllers)
+
+    def statistics(self) -> dict[str, Any]:
+        """Aggregate telemetry with a per-model breakdown.
+
+        Each controller contributes its own counters exactly once;
+        the aggregate is the sum over models, never a duplicate.
+        """
+
+        per_model = {
+            model: controller.statistics()
+            for model, controller in sorted(self._controllers.items())
+        }
+
+        return {
+            "quota_scope": "shared_organization_conservative",
+            "models": per_model,
+            "totals": {
+                "successful_requests": sum(
+                    model["successful_requests"] for model in per_model.values()
+                ),
+                "failed_requests": sum(
+                    model["failed_requests"] for model in per_model.values()
+                ),
+                "actual_tokens_reported": sum(
+                    model["actual_tokens_reported"] for model in per_model.values()
+                ),
+                "logical_invocations": sum(
+                    model["logical_invocations"] for model in per_model.values()
+                ),
+                "rate_limit_events": sum(
+                    model["rate_limit_events"] for model in per_model.values()
+                ),
+            },
         }

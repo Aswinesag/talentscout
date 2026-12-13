@@ -953,7 +953,14 @@ def test_native_clarification_behavior_remains_intact():
         relevance_tokens_per_minute=6000,
         relevance_requests_per_minute=20,
         relevance_max_wait_seconds=120.0,
+        groq_model="test-primary",
+        skill_model="",
+        synthesis_model="",
     )
+
+    settings.resolved_relevance_model = lambda: "test-primary"
+    settings.resolved_skill_model = lambda: "test-primary"
+    settings.resolved_synthesis_model = lambda: "test-primary"
 
     graph = build_graph(
         settings=settings,

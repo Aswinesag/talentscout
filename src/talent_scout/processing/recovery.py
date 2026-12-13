@@ -85,7 +85,18 @@ def execution_metadata_path(base: Path | str, thread_id: str) -> Path:
 
 
 def relevance_model_name(settings: Settings) -> str:
-    return settings.relevance_model.strip() or settings.groq_model
+    return settings.resolved_relevance_model()
+
+
+def skill_model_name(settings: Settings) -> str:
+    """Resolved skill-extraction model identity for cache fingerprints.
+
+    Skill extraction historically reused the relevance model, so
+    the fallback chain preserves that allocation for legacy
+    configurations while SKILL_MODEL overrides only the skill task.
+    """
+
+    return settings.resolved_skill_model()
 
 
 def hiring_constraint_context(plan: SearchPlan) -> dict:
@@ -139,7 +150,7 @@ def create_skill_store(
         PostingSkillAssessment,
         task=SKILL_TASK,
         policy_version="3.1",
-        model_name=relevance_model_name(settings),
+        model_name=skill_model_name(settings),
         prompt=SKILL_EXTRACTION_PROMPT,
         request_context={
             "role": plan.primary_title,

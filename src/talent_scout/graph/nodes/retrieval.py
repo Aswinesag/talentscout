@@ -774,6 +774,19 @@ def filter_relevant_jobs(
     if controller is None:
         controller = InferenceController(settings)
 
+    # Record the sanitized effective model allocation once per
+    # execution so artifacts and recovery diagnostics reflect the
+    # models that actually served each analytical task. Model
+    # identifiers only; credentials are never included.
+    if settings.enable_durable_recovery and config is not None:
+        metadata_thread_id = (config.get("configurable") or {}).get("thread_id")
+
+        if metadata_thread_id:
+            update_execution_metadata(
+                execution_metadata_path(settings.checkpoint_root, metadata_thread_id),
+                {"model_allocation": settings.effective_model_allocation()},
+            )
+
     # --------------------------------------------------------
     # 1. Restore normalized postings
     # --------------------------------------------------------

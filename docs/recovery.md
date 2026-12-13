@@ -57,6 +57,17 @@ TalentScout distinguishes two kinds of recovery:
   retrieval round (`relevance/round_NNN.json`), so unrelated
   completed assessments from earlier rounds are preserved.
 
+## Resuming with a different model profile
+
+Because model identity is part of every fingerprint, resuming a
+run after changing `RELEVANCE_MODEL`, `SKILL_MODEL` or
+`SYNTHESIS_MODEL` rejects all cached assessments for the affected
+tasks and re-executes them under the new model. Completed
+assessments from other tasks whose model did not change are
+preserved. Historical artifacts are never reinterpreted under a
+new model identity, and the model change never silently passes
+fingerprint validation.
+
 ## How to resume
 
 ```cmd

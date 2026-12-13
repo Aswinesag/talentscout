@@ -452,6 +452,15 @@ def configuration_rows(settings) -> dict[str, str]:
         "Primary model": str(settings.groq_model),
     }
 
+    # Task-specific model allocation (hybrid specialization).
+    # Legacy configurations resolve these to the existing
+    # effective allocation, so the rows stay truthful in both
+    # modes without exposing credentials.
+    allocation = settings.effective_model_allocation()
+
+    rows["Skill model"] = allocation["skills"]
+    rows["Synthesis model"] = allocation["synthesis"]
+
     return rows
 
 

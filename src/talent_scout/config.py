@@ -144,6 +144,14 @@ class Settings(BaseSettings):
     # Phase 2.1: Relevance inference controls
     relevance_model: str = ""
 
+    # Hybrid model specialization: task-specific analytical models.
+    # When unset, each task inherits the existing effective model
+    # allocation (skills and synthesis follow the relevance model
+    # chain, preserving legacy behavior exactly).
+    skill_model: str = ""
+
+    synthesis_model: str = ""
+
     relevance_batch_size: int = Field(
         default=5,
         ge=1,
@@ -328,6 +336,58 @@ class Settings(BaseSettings):
 
         if not self.groq_model.strip():
             raise ValueError("GROQ_MODEL is missing.")
+
+        for field, resolved in self.effective_model_allocation().items():
+            if not resolved.strip():
+                raise ValueError(f"Resolved model for {field} is empty.")
+
+    # ------------------------------------------------------------------
+    # Task-specific model resolution (hybrid specialization)
+    #
+    # Legacy behavior is preserved exactly: RELEVANCE_MODEL falls
+    # back to GROQ_MODEL, and skill extraction plus report synthesis
+    # historically reused the relevance model. The new optional
+    # SKILL_MODEL and SYNTHESIS_MODEL settings override only their
+    # own task; when unset they inherit the existing effective
+    # allocation.
+    # ------------------------------------------------------------------
+
+    def resolved_relevance_model(self) -> str:
+        """Relevance assessment model identifier."""
+
+        return self.relevance_model.strip() or self.groq_model.strip()
+
+    def resolved_skill_model(self) -> str:
+        """Skill extraction model identifier."""
+
+        return (
+            self.skill_model.strip()
+            or self.relevance_model.strip()
+            or self.groq_model.strip()
+        )
+
+    def resolved_synthesis_model(self) -> str:
+        """Report synthesis model identifier."""
+
+        return (
+            self.synthesis_model.strip()
+            or self.relevance_model.strip()
+            or self.groq_model.strip()
+        )
+
+    def effective_model_allocation(self) -> dict[str, str]:
+        """Sanitized task-to-model allocation for this configuration.
+
+        Credential values are never included; the mapping contains
+        only provider model identifiers.
+        """
+
+        return {
+            "orchestration": self.groq_model.strip(),
+            "relevance": self.resolved_relevance_model(),
+            "skills": self.resolved_skill_model(),
+            "synthesis": self.resolved_synthesis_model(),
+        }
 
 
 @lru_cache(maxsize=1)

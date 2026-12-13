@@ -142,6 +142,9 @@ def export_brief_artifacts(
             # report verification so a verified but limited run
             # survives the export-to-replay round trip.
             "execution_status": result.get("execution_status"),
+            # Sanitized task-to-model allocation for this run
+            # (model identifiers only, never credentials).
+            "model_allocation": result.get("model_allocation"),
             "synthesis_method": (brief.narrative.synthesis_method),
             "files": {
                 filename: {
