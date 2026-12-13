@@ -239,6 +239,12 @@ class ResearchWorker:
 
         graph_input: Any = {"raw_request": self._request}
 
+        # LangGraph retains graph input keys in its state even when
+        # no node re-emits them. The worker mirror must match the
+        # real state: terminal artifact verification reads the
+        # original request from the merged state.
+        self.state.update(dict(graph_input))
+
         while True:
             if self._stop.is_set():
                 self._emit_cancelled()

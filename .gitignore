@@ -45,3 +45,14 @@ Desktop.ini
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Runtime research logs
+*_live_acceptance.txt
+phase*_benchmark.txt
+
+# Local diagnostics
+.scratch/
+*.log
+
+# Research artifacts
+artifacts/

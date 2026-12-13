@@ -110,6 +110,17 @@ def render_execution(
         with st.expander("Completed stages", expanded=False):
             st.write(" \u2192 ".join(session.completed_stages))
 
+    with st.expander("Effective research configuration", expanded=False):
+        from talent_scout.config import get_settings
+
+        st.caption(
+            "Operational parameters that shaped this research run. "
+            "Credentials are never displayed."
+        )
+
+        for label, value in presentation.configuration_rows(get_settings()).items():
+            st.write(f"{label}: {value}")
+
     if session.stage_status:
         with st.expander("Technical stage detail", expanded=False):
             for stage, status in session.stage_status.items():

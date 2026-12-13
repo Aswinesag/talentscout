@@ -443,6 +443,48 @@ def test_worker_json_safe_state_keeps_terminal_result_serializable():
     assert worker.state["search_plan"]["primary_title"] == "Data Analyst"
 
 
+def test_live_export_reverification_receives_the_original_request(
+    analytics_reference_time,
+    tmp_path,
+):
+    """Reproduces the live export failure (KeyError raw_request).
+
+    Graph input keys are part of the real LangGraph state even
+    when no node re-emits them; the worker mirror must carry the
+    original request so export re-verification succeeds.
+    """
+
+    payload = verified_worker_result(
+        analytics_reference_time,
+        skills_completed=True,
+    )
+
+    class _ReportingOnlyGraph:
+        def stream(self, *args, **kwargs):
+            return iter([{"generate_hiring_brief": payload}])
+
+    worker = ResearchWorker(
+        graph_factory=lambda: _ReportingOnlyGraph(),
+        request="Data Analyst in Bangalore",
+        thread_id=THREAD_ID,
+        events=EventQueue(),
+    )
+
+    worker._execute()
+
+    assert worker.result is not None
+
+    assert worker.result["raw_request"] == "Data Analyst in Bangalore"
+
+    controller, session = make_controller(tmp_path, worker.result)
+
+    controller._finalize_result(session)
+
+    assert session.export_error is None
+
+    assert (tmp_path / "briefs" / THREAD_ID / "hiring_brief.json").is_file()
+
+
 def test_persistence_failure_never_leaves_anonymous_empty_directory(
     analytics_reference_time,
     tmp_path,
@@ -873,6 +915,25 @@ def test_markdown_zero_assessment_sentence_and_dedupe():
     payload = json.loads(json.dumps(result["hiring_brief"]))
 
     assert payload == result["hiring_brief"]
+
+
+def test_markdown_partial_coverage_sentence():
+    result = verified_worker_result(
+        REFERENCE_TIME,
+        completed=3,
+        failed=3,
+        pending=14,
+    )
+
+    from talent_scout.schemas.brief import HiringBrief
+
+    brief = HiringBrief.model_validate(result["hiring_brief"])
+
+    markdown = render_markdown(brief)
+
+    assert "We completed 3 of the 20 job posting assessments." in markdown
+
+    assert "additional research is needed" in markdown
 
 
 def test_markdown_deduplicates_repeated_summary_and_limitations():

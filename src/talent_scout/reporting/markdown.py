@@ -164,6 +164,17 @@ def render_markdown(brief: HiringBrief) -> str:
             ]
         )
 
+    elif 0 < notes.completed_assessments < notes.retained_postings:
+        lines.extend(
+            [
+                f"We completed {notes.completed_assessments} of the "
+                f"{notes.retained_postings} job posting assessments. "
+                "The available findings are verified, but additional "
+                "research is needed before drawing broader conclusions.",
+                "",
+            ]
+        )
+
     sections = (
         (
             "Demand intelligence",

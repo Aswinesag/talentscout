@@ -236,6 +236,157 @@ def salary_unavailable_sentence() -> str:
     )
 
 
+_OUTLOOK_SUMMARY_SENTENCES = {
+    "Favourable": (
+        "The observed posting activity points to a favourable hiring outlook."
+    ),
+    "Competitive": (
+        "The observed posting activity points to a competitive hiring outlook."
+    ),
+    "Hard to fill": (
+        "The observed posting evidence points to a hiring outlook "
+        "that may be hard to fill."
+    ),
+}
+
+
+def _salary_summary_sentence(salary) -> str:
+    """One-sentence compensation reading for the composed summary."""
+
+    if salary.availability == "distribution" and salary.sample_size:
+        currency = f"{salary.currency} " if salary.currency else ""
+
+        return (
+            f"Salary information marked as non-predicted by the data "
+            f"provider, from {number_word(salary.sample_size)} "
+            f"posting{'s' if salary.sample_size != 1 else ''}, supports "
+            f"a {currency}compensation benchmark."
+        )
+
+    if salary.availability == "single" and salary.median:
+        return single_salary_sentence(salary.currency, salary.median)
+
+    return salary_unavailable_sentence()
+
+
+def _skill_summary_sentence(skills: list) -> str | None:
+    """Precautionary wording when no actionable skill evidence exists."""
+
+    if skills:
+        return None
+
+    return (
+        "The assessed postings did not provide enough consistent "
+        "skill evidence for firm screening requirements, so the "
+        "skill guidance below is precautionary."
+    )
+
+
+def compose_executive_summary(vm) -> list[str]:
+    """Compose the primary executive summary from validated values.
+
+    Deterministic presentation only: every input is a verified
+    analytical value and no LLM call is involved. The verified
+    narrative payload keeps its original sentences for the
+    structured JSON and the downloadable Markdown report.
+
+    Distinguishes the four recruiter-relevant research outcomes:
+    no assessments completed, assessments completed without a
+    confirmed match, partial research with confirmed matches, and
+    complete research with sufficient evidence.
+    """
+
+    retained = vm.run_notes.get("retained_postings")
+    completed = vm.run_notes.get("completed_assessments")
+
+    matched = vm.exact_demand_count
+
+    if matched is None:
+        matched = vm.run_notes.get("relevant_postings")
+
+    if isinstance(retained, int) and retained == 0:
+        return [
+            (
+                "No job postings could be retrieved and retained for "
+                "this research request, so no market benchmarks "
+                "could be established."
+            )
+        ]
+
+    if not isinstance(completed, int) or not isinstance(retained, int):
+        return []
+
+    if retained <= 0:
+        return []
+
+    # Sentence 1: coverage combined with the confirmed-match finding.
+    # With zero completed assessments no match can be confirmed, so
+    # the zero-assessment wording always takes precedence.
+    if completed == 0:
+        return [
+            (
+                f"We could not complete any of the {retained} job "
+                "posting assessments, so no posting could be "
+                "confirmed as matching your hiring requirements."
+            )
+        ]
+
+    if isinstance(matched, int) and matched > 0:
+        if completed < retained:
+            first = (
+                f"We completed {number_word(completed)} of the "
+                f"{retained} job posting assessments and identified "
+                f"{posting_phrase(matched)} that matched your hiring "
+                "requirements."
+            )
+
+        else:
+            first = (
+                f"We assessed {number_word(retained)} job postings "
+                f"and identified {posting_phrase(matched)} that "
+                "matched your hiring requirements."
+            )
+
+        sentences = [first, _salary_summary_sentence(vm.salary)]
+
+        outlook_sentence = _OUTLOOK_SUMMARY_SENTENCES.get(
+            vm.outlook.get("classification", "")
+        )
+
+        if outlook_sentence:
+            sentences.append(outlook_sentence)
+
+        else:
+            skill_sentence = _skill_summary_sentence(vm.skills)
+
+            if skill_sentence:
+                sentences.append(skill_sentence)
+
+        return sentences[:3]
+
+    if completed < retained:
+        first = (
+            f"We completed {number_word(completed)} of the "
+            f"{retained} job posting assessments, but none could be "
+            "confirmed as matching your hiring requirements."
+        )
+
+    else:
+        first = (
+            f"We assessed {number_word(retained)} job postings, but "
+            "none could be confirmed as matching your hiring "
+            "requirements."
+        )
+
+    return [
+        first,
+        (
+            "There is insufficient evidence to establish reliable "
+            "compensation or skill recommendations."
+        ),
+    ]
+
+
 def single_salary_sentence(currency: str | None, median: float) -> str:
     """Human wording for exactly one usable salary observation."""
 
@@ -277,6 +428,31 @@ def stage_description(stage: str | None) -> str:
         return ""
 
     return STAGE_DESCRIPTIONS.get(stage, "")
+
+
+def configuration_rows(settings) -> dict[str, str]:
+    """Effective research configuration for developer diagnostics.
+
+    Credential values are never included; only operational
+    parameters that shape a research run are exposed.
+    """
+
+    relevance_model = (getattr(settings, "relevance_model", "") or "").strip()
+
+    rows = {
+        "Search target postings": str(settings.search_target_postings),
+        "Minimum relevant postings": str(settings.search_min_postings),
+        "Maximum retained postings": str(settings.search_max_postings),
+        "Retrieval tool-call budget": str(settings.search_max_tool_calls),
+        "Relevance model": relevance_model or "Provider default",
+        "Relevance model-call budget": str(settings.relevance_max_model_calls),
+        "Relevance batch size": str(settings.relevance_batch_size),
+        "Skill model-call budget": str(settings.skill_max_model_calls),
+        "Provider waiting allowance": (f"{settings.relevance_max_wait_seconds:g}s"),
+        "Primary model": str(settings.groq_model),
+    }
+
+    return rows
 
 
 def coverage_label(coverage: str | None) -> str:

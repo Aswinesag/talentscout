@@ -121,6 +121,18 @@ class ReportViewModel:
 
     @property
     def executive_summary(self) -> list[str]:
+        # The primary user-facing summary is composed
+        # deterministically from validated values so the recruiter
+        # reads two or three coherent sentences instead of
+        # concatenated evidence-catalog statements. The verified
+        # narrative payload keeps every original sentence.
+        from talent_scout.ui.presentation import compose_executive_summary
+
+        composed = compose_executive_summary(self)
+
+        if composed:
+            return composed
+
         summary = self.narrative.get("executive_summary", [])
 
         sentences = [sentence for sentence in summary if isinstance(sentence, str)]
