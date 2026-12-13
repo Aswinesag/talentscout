@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections.abc import Callable
 
 from groq import (
@@ -43,6 +44,10 @@ from talent_scout.processing.relevance_policy import (
     POLICY_VERSION,
     requirement_key,
     resolve_assessment,
+)
+from talent_scout.processing.semantic_failures import (
+    PostingIdentityMismatchError,
+    RequirementCoverageError,
 )
 from talent_scout.processing.structured_inference import (
     parse_structured_response,
@@ -279,7 +284,9 @@ def validate_batch(
     returned_ids = [item.posting_id for item in result.assessments]
 
     if set(returned_ids) != expected_ids or len(returned_ids) != len(expected_ids):
-        raise ValueError("Missing, duplicate or unexpected posting IDs.")
+        raise PostingIdentityMismatchError(
+            "Missing, duplicate or unexpected posting IDs."
+        )
 
     expected_requirements = {
         requirement_key(requirement) for requirement in plan.details
@@ -293,7 +300,9 @@ def validate_batch(
         if set(returned) != expected_requirements or len(returned) != len(
             expected_requirements
         ):
-            raise ValueError("Invalid additional requirement assessments.")
+            raise RequirementCoverageError(
+                "Invalid additional requirement assessments."
+            )
 
 
 def retry_delay(
@@ -488,7 +497,13 @@ def evaluate_batch(
 
         attempted = True
 
-        controller.register_invocation(len(postings))
+        invocation_started = time.perf_counter()
+
+        controller.register_invocation(
+            len(postings),
+            task=InferenceTask.RELEVANCE,
+            is_retry=(attempt > 0),
+        )
 
         try:
             response = structured_model.invoke(messages)
@@ -498,6 +513,11 @@ def evaluate_batch(
                 PostingAssessmentBatch,
                 controller=controller,
                 reservation=reservation,
+            )
+
+            controller.register_invocation_duration(
+                time.perf_counter() - invocation_started,
+                task=InferenceTask.RELEVANCE,
             )
 
             validate_batch(
@@ -530,7 +550,15 @@ def evaluate_batch(
                     )
                 )
 
+            # Semantic validation and deterministic resolution
+            # both succeeded: the request is eligible for
+            # buffered reconciliation (no-op under the
+            # conservative default).
+            controller.authorize_reconciliation(reservation)
+
         except Exception as exc:
+            controller.reject_reconciliation(reservation)
+
             failure = classify_failure(
                 exc,
                 batch_size=len(postings),
@@ -538,12 +566,13 @@ def evaluate_batch(
                 max_attempts=max_attempts,
             )
 
-            controller.register_failure()
+            controller.register_failure(task=InferenceTask.RELEVANCE)
 
             if isinstance(exc, RateLimitError):
                 controller.register_rate_limit(
                     exc,
                     attempt=attempt,
+                    task=InferenceTask.RELEVANCE,
                 )
 
             elif isinstance(
@@ -592,7 +621,7 @@ def evaluate_batch(
 
             break
 
-        controller.register_success()
+        controller.register_success(task=InferenceTask.RELEVANCE)
 
         return decisions
 
@@ -734,12 +763,19 @@ def evaluate_relevance(
     if oversized_count:
         controller.register_oversized(oversized_count)
 
+    controller.register_planned_batches(
+        len(planned_batches),
+        task=InferenceTask.RELEVANCE,
+    )
+
     logger.info(
         "Relevance batching planned | batches=%s | sizes=%s | oversized=%s",
         len(planned_batches),
         [len(batch.items) for batch in planned_batches],
         oversized_count,
     )
+
+    stage_started = time.perf_counter()
 
     # ---------------------------------------------
     # 3. Execute bounded relevance inference
@@ -806,6 +842,11 @@ def evaluate_relevance(
             on_batch_complete(results)
 
     ordered = [decisions[posting.posting_id] for posting in postings]
+
+    controller.register_stage_duration(
+        time.perf_counter() - stage_started,
+        task=InferenceTask.RELEVANCE,
+    )
 
     logger.info(
         "Relevance execution complete | completed=%s | failed=%s | pending=%s",

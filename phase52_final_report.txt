@@ -1,0 +1,386 @@
+===== MEASURED METRICS =====
+{
+  "disclosure": "The historical baseline includes retrieval and total pipeline time; the frozen replay does not. The closest comparable timing interval is relevance-start to synthesis-end.",
+  "reconciliation_mode": "buffered_actual",
+  "stage_timings": {
+    "relevance_stage_seconds": 422.305,
+    "skills_stage_seconds": 60.167,
+    "synthesis_stage_seconds": 0.026,
+    "total_inference_seconds": 482.673
+  },
+  "relevance": {
+    "task": "relevance",
+    "planned_batches": 7,
+    "attempted_batches": 8,
+    "successful_batches": 7,
+    "failed_batches": 1,
+    "logical_invocations": 8,
+    "retry_invocations": 1,
+    "batch_size_distribution": {
+      "2": 1,
+      "3": 7
+    },
+    "reserved_tokens": 32334,
+    "actual_tokens_reported": 23959,
+    "effective_token_charge": 19435,
+    "requests_with_usage": 8,
+    "requests_without_usage": 0,
+    "admission_waiting_seconds": 406.36579390004044,
+    "provider_invocation_seconds": 15.870270699961111,
+    "stage_wall_clock_seconds": 422.29035419999855,
+    "rate_limit_events": 0,
+    "oversized_records": 0,
+    "restored_assessments": 0,
+    "safety_fallbacks": 1,
+    "reconciliation_mode": "buffered_actual",
+    "buffered_reconciliation_enabled": false
+  },
+  "skills": {
+    "task": "skills",
+    "planned_batches": 3,
+    "attempted_batches": 3,
+    "successful_batches": 2,
+    "failed_batches": 1,
+    "logical_invocations": 3,
+    "retry_invocations": 0,
+    "batch_size_distribution": {
+      "1": 1,
+      "2": 2
+    },
+    "reserved_tokens": 9362,
+    "actual_tokens_reported": 4097,
+    "effective_token_charge": 2323,
+    "requests_with_usage": 2,
+    "requests_without_usage": 0,
+    "admission_waiting_seconds": 57.064561799983494,
+    "provider_invocation_seconds": 2.920401699957438,
+    "stage_wall_clock_seconds": 60.1618623000104,
+    "rate_limit_events": 1,
+    "oversized_records": 0,
+    "restored_assessments": 0,
+    "safety_fallbacks": 0,
+    "reconciliation_mode": "buffered_actual",
+    "buffered_reconciliation_enabled": false
+  },
+  "synthesis": {
+    "task": "synthesis",
+    "planned_batches": 0,
+    "attempted_batches": 0,
+    "successful_batches": 0,
+    "failed_batches": 0,
+    "logical_invocations": 0,
+    "retry_invocations": 0,
+    "batch_size_distribution": {},
+    "reserved_tokens": 0,
+    "actual_tokens_reported": 0,
+    "effective_token_charge": 0,
+    "requests_with_usage": 0,
+    "requests_without_usage": 0,
+    "admission_waiting_seconds": 0.0,
+    "provider_invocation_seconds": 0.0,
+    "stage_wall_clock_seconds": 0.0,
+    "rate_limit_events": 0,
+    "oversized_records": 0,
+    "restored_assessments": 0,
+    "safety_fallbacks": 0,
+    "reconciliation_mode": "buffered_actual",
+    "buffered_reconciliation_enabled": false
+  },
+  "global": {
+    "requests_admitted": 11,
+    "estimated_tokens_reserved": 41696,
+    "total_wait_seconds": 463.424,
+    "active_window_requests": 2,
+    "active_window_tokens": 6044,
+    "cooldown_remaining_seconds": 273.969,
+    "rate_limit_events": 1,
+    "successful_requests": 9,
+    "failed_requests": 2,
+    "actual_tokens_reported": 28056,
+    "requests_with_usage": 10,
+    "requests_without_usage": 0,
+    "reconciled_requests": 6,
+    "token_refunds_enabled": false,
+    "reconciliation_mode": "buffered_actual",
+    "buffered_reconciliation_enabled": false,
+    "logical_invocations": 11,
+    "oversized_records": 0,
+    "restored_assessments": 0,
+    "batch_count": 11,
+    "batch_size_distribution": {
+      "1": 1,
+      "2": 3,
+      "3": 7
+    },
+    "reservation_diagnostics": [
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1624,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4130,
+        "actual_input_tokens": 1743,
+        "actual_output_tokens": 1202,
+        "actual_total_tokens": 2945,
+        "effective_charge": 3682,
+        "reservation_overhead": 448,
+        "estimation_error": 1185,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 1.8e-05
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1609,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4115,
+        "actual_input_tokens": 1747,
+        "actual_output_tokens": 1510,
+        "actual_total_tokens": 3257,
+        "effective_charge": 4072,
+        "reservation_overhead": 43,
+        "estimation_error": 858,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 57.703799
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1616,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4122,
+        "actual_input_tokens": 1735,
+        "actual_output_tokens": 935,
+        "actual_total_tokens": 2670,
+        "effective_charge": 4122,
+        "reservation_overhead": 0,
+        "estimation_error": 1452,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": true,
+        "admission_waiting_seconds": 57.750806
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1616,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4122,
+        "actual_input_tokens": 1735,
+        "actual_output_tokens": 1357,
+        "actual_total_tokens": 3092,
+        "effective_charge": 3865,
+        "reservation_overhead": 257,
+        "estimation_error": 1030,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 58.485532
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1623,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4129,
+        "actual_input_tokens": 1761,
+        "actual_output_tokens": 1194,
+        "actual_total_tokens": 2955,
+        "effective_charge": 3694,
+        "reservation_overhead": 435,
+        "estimation_error": 1174,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 58.078526
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1655,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4161,
+        "actual_input_tokens": null,
+        "actual_output_tokens": null,
+        "actual_total_tokens": null,
+        "effective_charge": 4161,
+        "reservation_overhead": 0,
+        "estimation_error": null,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 58.375375
+      },
+      {
+        "task": "relevance",
+        "posting_count": 3,
+        "estimated_message_tokens": 1641,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1606,
+        "total_reservation": 4147,
+        "actual_input_tokens": null,
+        "actual_output_tokens": null,
+        "actual_total_tokens": null,
+        "effective_charge": 4147,
+        "reservation_overhead": 0,
+        "estimation_error": null,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 57.986134
+      },
+      {
+        "task": "relevance",
+        "posting_count": 2,
+        "estimated_message_tokens": 1352,
+        "estimated_schema_tokens": 900,
+        "estimated_output_tokens": 1156,
+        "total_reservation": 3408,
+        "actual_input_tokens": null,
+        "actual_output_tokens": null,
+        "actual_total_tokens": null,
+        "effective_charge": 3408,
+        "reservation_overhead": 0,
+        "estimation_error": null,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 57.985603
+      },
+      {
+        "task": "skills",
+        "posting_count": 2,
+        "estimated_message_tokens": 1512,
+        "estimated_schema_tokens": 750,
+        "estimated_output_tokens": 1056,
+        "total_reservation": 3318,
+        "actual_input_tokens": 1107,
+        "actual_output_tokens": 357,
+        "actual_total_tokens": 1464,
+        "effective_charge": 2323,
+        "reservation_overhead": 995,
+        "estimation_error": 1854,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 2.6e-05
+      },
+      {
+        "task": "skills",
+        "posting_count": 2,
+        "estimated_message_tokens": 1515,
+        "estimated_schema_tokens": 750,
+        "estimated_output_tokens": 1056,
+        "total_reservation": 3321,
+        "actual_input_tokens": null,
+        "actual_output_tokens": null,
+        "actual_total_tokens": null,
+        "effective_charge": 3321,
+        "reservation_overhead": 0,
+        "estimation_error": null,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 57.001114
+      },
+      {
+        "task": "skills",
+        "posting_count": 1,
+        "estimated_message_tokens": 1317,
+        "estimated_schema_tokens": 750,
+        "estimated_output_tokens": 656,
+        "total_reservation": 2723,
+        "actual_input_tokens": null,
+        "actual_output_tokens": null,
+        "actual_total_tokens": null,
+        "effective_charge": 2723,
+        "reservation_overhead": 0,
+        "estimation_error": null,
+        "reconciliation_mode": "buffered_actual",
+        "safety_fallback": false,
+        "admission_waiting_seconds": 0.063422
+      }
+    ]
+  },
+  "assessment_completeness": {
+    "relevance_completed": 20,
+    "relevance_expected": 20,
+    "skill_completed": 4,
+    "skill_expected": 5
+  },
+  "brief_verification": {
+    "verified": true,
+    "schema_version": "4.0",
+    "catalog_verified": true,
+    "narrative_verified": true,
+    "recommendations_verified": true,
+    "outlook_verified": true,
+    "run_notes_verified": true,
+    "limitations_preserved": true,
+    "synthesis_method": "deterministic_fallback",
+    "insight_count": 10,
+    "recommendation_count": 3
+  },
+  "fallback_used": true
+}
+===== BASELINE COMPARISON =====
+{
+  "disclosure": "The historical baseline includes retrieval and total pipeline time; the frozen replay does not. The closest comparable timing interval is relevance-start to synthesis-end.",
+  "relevance_reserved_tokens": {
+    "baseline": 39316,
+    "measured": 32334
+  },
+  "relevance_actual_tokens": {
+    "baseline": 23773,
+    "measured": 23959
+  },
+  "relevance_admission_waiting_seconds": {
+    "baseline": 407.265,
+    "measured": 406.36579390004044
+  },
+  "relevance_invocations": {
+    "baseline": 8,
+    "measured": 8
+  }
+}
+===== VERIFICATION REPORT =====
+{
+  "brief_verification": {
+    "verified": true,
+    "schema_version": "4.0",
+    "catalog_verified": true,
+    "narrative_verified": true,
+    "recommendations_verified": true,
+    "outlook_verified": true,
+    "run_notes_verified": true,
+    "limitations_preserved": true,
+    "synthesis_method": "deterministic_fallback",
+    "insight_count": 10,
+    "recommendation_count": 3
+  },
+  "fallback_used": true
+}
+===== BENCHMARK REPORT =====
+# Inference benchmark report
+
+- Thread: e3dbd28b-036c-4e41-95ed-9d1ed64ffc99
+- Reconciliation mode: buffered_actual
+- Frozen postings: 20
+- Relevance stage: 422.305s
+- Skills stage: 60.167s
+- Synthesis stage: 0.026s
+- Total inference wall clock: 482.673s
+- Brief verified: True
+- Fallback used: True
+
+## Disclosure
+
+The historical baseline includes retrieval and total pipeline time; the frozen replay does not. The closest comparable timing interval is relevance-start to synthesis-end.
+
+## Relevance comparison
+
+| Metric | Baseline | Measured |
+|---|---:|---:|
+| Reserved tokens | 39316 | 32334 |
+| Actual tokens | 23773 | 23959 |
+| Admission waiting (s) | 407.265 | 406.36579390004044 |

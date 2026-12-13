@@ -17,6 +17,9 @@ from talent_scout.processing.rate_limiter import (
     InferenceWaitExceeded,
     TokenReservationExceeded,
 )
+from talent_scout.processing.semantic_failures import (
+    SemanticResponseValidationError,
+)
 from talent_scout.processing.structured_inference import (
     StructuredResponseError,
 )
@@ -130,6 +133,31 @@ def classify_failure(
             FailureAction.SPLIT if batch_size > 1 else FailureAction.HALT,
             "structured_response_attempts_exhausted",
             batch_size > 1,
+        )
+
+    if isinstance(error, SemanticResponseValidationError):
+        # The response parsed but failed semantic validation:
+        # bounded repair, retry or splitting may recover it.
+        if retry_available:
+            return FailureDecision(
+                FailureAction.REPAIR,
+                "semantic_response_validation_failure",
+                True,
+            )
+
+        return FailureDecision(
+            FailureAction.SPLIT if batch_size > 1 else FailureAction.HALT,
+            "semantic_validation_attempts_exhausted",
+            batch_size > 1,
+        )
+
+    if isinstance(error, OSError):
+        # Checkpoint persistence failures must abort before any
+        # provider invocation proceeds unaccounted.
+        return FailureDecision(
+            FailureAction.HALT,
+            "checkpoint_persistence_failure",
+            False,
         )
 
     return FailureDecision(

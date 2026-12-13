@@ -22,10 +22,15 @@ from talent_scout.processing.inference_budget import InferenceBudget
 from talent_scout.processing.inference_controller import (
     InferenceController,
 )
+from talent_scout.processing.inference_policy import InferenceTask
 from talent_scout.processing.recovery import (
+    InvocationAccountingError,
     RecoveryIdentityError,
     canonical_thread_id,
     create_skill_store,
+    execution_metadata_path,
+    read_invocation_accounting,
+    record_invocation_accounting,
 )
 from talent_scout.schemas.analytics import (
     AnalyticsContext,
@@ -182,8 +187,31 @@ def extract_skills_node(
     #
     # Durable reservations from an interrupted execution are
     # counted before new provider invocations are admitted.
+    # Execution-level accounting (Phase 5.2E2) survives
+    # checkpoint fingerprint changes: an incompatible
+    # assessment cache can never grant a fresh call budget.
 
     used_calls = recovery_store.calls_reserved if recovery_store is not None else 0
+
+    metadata_calls = 0
+
+    if settings.enable_durable_recovery and thread_id:
+        try:
+            metadata_calls = read_invocation_accounting(
+                execution_metadata_path(settings.checkpoint_root, thread_id),
+                "skills",
+            )
+
+        except InvocationAccountingError as exc:
+            raise RuntimeError(
+                "Durable invocation accounting is corrupted; "
+                "recovery cannot proceed without risking an "
+                "unbounded provider budget. "
+                f"Resolution: remove or repair "
+                f"{execution_metadata_path(settings.checkpoint_root, thread_id)}."
+            ) from exc
+
+    used_calls = max(used_calls, metadata_calls)
 
     if used_calls > settings.skill_max_model_calls:
         used_calls = settings.skill_max_model_calls
@@ -202,8 +230,6 @@ def extract_skills_node(
         durable_reserve=durable_reserve,
     )
 
-    before = controller.statistics()
-
     assessments = extract_skills(
         postings=postings,
         llm=llm,
@@ -214,36 +240,20 @@ def extract_skills_node(
         completed_assessments=completed,
     )
 
-    after = controller.statistics()
+    # Task-scoped skill stage telemetry (Phase 5.2C). Stage
+    # counters come directly from the controller's skills
+    # stage so the histogram is never contaminated by the
+    # cumulative global state of earlier stages.
+    stage_statistics = controller.stage_statistics(InferenceTask.SKILLS)
 
-    counters = (
-        "requests_admitted",
-        "estimated_tokens_reserved",
-        "total_wait_seconds",
-        "rate_limit_events",
-        "successful_requests",
-        "failed_requests",
-        "actual_tokens_reported",
-        "requests_with_usage",
-        "requests_without_usage",
-        "reconciled_requests",
-        "logical_invocations",
-        "oversized_records",
-        "restored_assessments",
-        "batch_count",
+    stage_statistics["total_wait_seconds"] = stage_statistics.pop(
+        "admission_waiting_seconds",
+        0.0,
     )
 
-    stage_statistics = {
-        key: round(
-            after.get(key, 0) - before.get(key, 0),
-            3,
-        )
-        for key in counters
-    }
-
-    stage_statistics["batch_size_distribution"] = after.get(
-        "batch_size_distribution",
-        {},
+    stage_statistics["reserved_tokens"] = stage_statistics.pop(
+        "reserved_tokens",
+        0,
     )
 
     completed_count = sum(item.execution_status == "completed" for item in assessments)
@@ -266,6 +276,12 @@ def extract_skills_node(
         warnings.append(
             f"{len(coverage_report.missing_ids)} postings have no "
             "skill assessment record."
+        )
+
+    if settings.enable_durable_recovery and thread_id:
+        record_invocation_accounting(
+            execution_metadata_path(settings.checkpoint_root, thread_id),
+            {"skills": budget.used_calls},
         )
 
     return {

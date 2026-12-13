@@ -233,6 +233,75 @@ class Settings(BaseSettings):
 
     checkpoint_root: str = "artifacts/checkpoints"
 
+    # Phase 5.2A: token reconciliation policy
+    inference_reconciliation_mode: Literal[
+        "conservative",
+        "buffered_actual",
+    ] = "conservative"
+
+    inference_reconciliation_margin: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+    )
+
+    inference_min_charge_ratio: float = Field(
+        default=0.70,
+        ge=0.5,
+        le=1.0,
+    )
+
+    # Phase 5.2B: task-specific reservation calibration.
+    # Output values must keep every configured batch size
+    # inside the fixed per-task output budget.
+    relevance_schema_reserve: int = Field(
+        default=900,
+        ge=256,
+        le=4000,
+    )
+
+    relevance_base_output_reserve: int = Field(
+        default=256,
+        ge=64,
+        le=2000,
+    )
+
+    relevance_output_reserve_per_posting: int = Field(
+        default=450,
+        ge=100,
+        le=2000,
+    )
+
+    skills_schema_reserve: int = Field(
+        default=750,
+        ge=256,
+        le=4000,
+    )
+
+    skills_base_output_reserve: int = Field(
+        default=256,
+        ge=64,
+        le=2000,
+    )
+
+    skills_output_reserve_per_posting: int = Field(
+        default=400,
+        ge=100,
+        le=2000,
+    )
+
+    synthesis_schema_reserve: int = Field(
+        default=400,
+        ge=128,
+        le=2000,
+    )
+
+    synthesis_base_output_reserve: int = Field(
+        default=768,
+        ge=256,
+        le=4000,
+    )
+
     @model_validator(mode="after")
     def validate_search_limits(self) -> "Settings":
         if not (

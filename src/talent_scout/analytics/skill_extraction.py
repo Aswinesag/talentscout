@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Callable
 
 from groq import (
@@ -178,7 +179,13 @@ def extract_skill_batch(
 
         attempted = True
 
-        controller.register_invocation(len(postings))
+        invocation_started = time.perf_counter()
+
+        controller.register_invocation(
+            len(postings),
+            task=InferenceTask.SKILLS,
+            is_retry=(attempt > 0),
+        )
 
         try:
             response = structured_model.invoke(messages)
@@ -190,12 +197,24 @@ def extract_skill_batch(
                 reservation=reservation,
             )
 
+            controller.register_invocation_duration(
+                time.perf_counter() - invocation_started,
+                task=InferenceTask.SKILLS,
+            )
+
             verified = verify_batch(
                 batch,
                 postings,
             )
 
+            # Evidence verification succeeded: the request is
+            # eligible for buffered reconciliation (no-op under
+            # the conservative default).
+            controller.authorize_reconciliation(reservation)
+
         except Exception as exc:
+            controller.reject_reconciliation(reservation)
+
             failure = classify_failure(
                 exc,
                 batch_size=len(postings),
@@ -203,12 +222,13 @@ def extract_skill_batch(
                 max_attempts=max_attempts,
             )
 
-            controller.register_failure()
+            controller.register_failure(task=InferenceTask.SKILLS)
 
             if isinstance(exc, RateLimitError):
                 controller.register_rate_limit(
                     exc,
                     attempt,
+                    task=InferenceTask.SKILLS,
                 )
 
             elif isinstance(
@@ -257,7 +277,7 @@ def extract_skill_batch(
             failure_reason = f"Skill batch failed: {failure.reason}."
             break
 
-        controller.register_success()
+        controller.register_success(task=InferenceTask.SKILLS)
 
         return verified
 
@@ -401,12 +421,19 @@ def extract_skills(
     if oversized_count:
         controller.register_oversized(oversized_count)
 
+    controller.register_planned_batches(
+        len(planned_batches),
+        task=InferenceTask.SKILLS,
+    )
+
     logger.info(
         "Skill batching planned | batches=%s | sizes=%s | oversized=%s",
         len(planned_batches),
         [len(batch.items) for batch in planned_batches],
         oversized_count,
     )
+
+    stage_started = time.perf_counter()
 
     assessments: dict[str, PostingSkillAssessment] = dict(restored)
 
@@ -456,5 +483,10 @@ def extract_skills(
 
         if on_batch_complete is not None:
             on_batch_complete(results)
+
+    controller.register_stage_duration(
+        time.perf_counter() - stage_started,
+        task=InferenceTask.SKILLS,
+    )
 
     return [assessments[posting.posting_id] for posting in postings]

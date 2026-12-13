@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from talent_scout.processing.rate_limiter import estimate_tokens
 
@@ -86,8 +87,56 @@ POLICIES = {
     ),
 }
 
+# Fixed per-task output budgets and batch-size ceilings.
+# Calibrated schema/output reserves must never exceed these.
+OUTPUT_BUDGETS = {
+    InferenceTask.RELEVANCE: 4800,
+    InferenceTask.SKILLS: 4200,
+    InferenceTask.SYNTHESIS: 768,
+}
+
 
 def get_policy(
     task: InferenceTask | str,
+    settings: Any = None,
 ) -> InferencePolicy:
-    return POLICIES[InferenceTask(task)]
+    """Return the task policy, optionally calibrated from settings.
+
+    ``settings`` reserves replace the conservative defaults
+    when provided. Fixed output budgets and batch-size limits
+    are preserved regardless of calibration; a configuration
+    whose output reserve would exceed the fixed budget is
+    rejected at admission time by ``output_budget``.
+    """
+
+    resolved = POLICIES[InferenceTask(task)]
+
+    if settings is None:
+        return resolved
+
+    prefix = {
+        InferenceTask.RELEVANCE: "relevance",
+        InferenceTask.SKILLS: "skills",
+        InferenceTask.SYNTHESIS: "synthesis",
+    }[InferenceTask(task)]
+
+    return InferencePolicy(
+        task=resolved.task,
+        schema_tokens=getattr(
+            settings,
+            f"{prefix}_schema_reserve",
+            resolved.schema_tokens,
+        ),
+        base_output_tokens=getattr(
+            settings,
+            f"{prefix}_base_output_reserve",
+            resolved.base_output_tokens,
+        ),
+        output_tokens_per_posting=getattr(
+            settings,
+            f"{prefix}_output_reserve_per_posting",
+            resolved.output_tokens_per_posting,
+        ),
+        max_output_tokens=resolved.max_output_tokens,
+        max_batch_items=resolved.max_batch_items,
+    )

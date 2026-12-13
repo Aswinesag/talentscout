@@ -612,10 +612,10 @@ def main() -> int:
         "--resume",
         metavar="THREAD_ID",
         help=(
-            "Resume a previously interrupted execution using its "
-            "canonical thread ID. Completed assessments are restored "
-            "from durable checkpoints; completed provider work is "
-            "never restarted."
+            "Resume assessment-level recovery using the original "
+            "thread ID. Compatible completed assessments are restored "
+            "from durable checkpoints. Retrieval or incompatible "
+            "assessments may require re-execution."
         ),
     )
     args = parser.parse_args()

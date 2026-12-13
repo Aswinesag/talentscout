@@ -27,16 +27,23 @@ from talent_scout.processing.inference_budget import (
 from talent_scout.processing.inference_controller import (
     InferenceController,
 )
+from talent_scout.processing.inference_policy import InferenceTask
 from talent_scout.processing.query_scheduler import (
     build_query_candidates,
     executed_query_keys,
 )
 from talent_scout.processing.recovery import (
+    InvocationAccountingError,
     RecoveryIdentityError,
     canonical_thread_id,
     create_relevance_store,
     execution_metadata_path,
-    write_execution_metadata,
+    read_invocation_accounting,
+    read_retrieval_snapshot,
+    record_invocation_accounting,
+    retrieval_snapshot_path,
+    update_execution_metadata,
+    write_retrieval_snapshot,
 )
 from talent_scout.processing.relevance import (
     evaluate_relevance,
@@ -145,6 +152,7 @@ def retrieve_jobs(
     state: ScoutState,
     llm: BaseChatModel,
     settings: Settings,
+    config: dict | None = None,
 ) -> dict:
     """
     Retrieve real job postings through bounded LangChain tools.
@@ -224,6 +232,54 @@ def retrieve_jobs(
             "retrieval_warnings": list(dict.fromkeys(warnings)),
             "status": "filtering",
         }
+
+    # --------------------------------------------------------
+    # 1a. Reuse a compatible retrieval snapshot (Phase 5.2E3)
+    # --------------------------------------------------------
+    #
+    # Assessment-level recovery reuses already retrieved,
+    # validated postings instead of automatically issuing new
+    # Adzuna requests. Incompatible or corrupted snapshots are
+    # ignored and a fresh retrieval proceeds. This is not
+    # LangGraph execution recovery.
+
+    thread_id = None
+
+    if config is not None:
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+
+    if (
+        settings.enable_durable_recovery
+        and thread_id
+        and not existing_postings
+        and attempt == 0
+    ):
+        try:
+            snapshot = read_retrieval_snapshot(
+                retrieval_snapshot_path(settings.checkpoint_root, thread_id),
+                hiring_request=state["hiring_request"].model_dump(mode="json"),
+                search_plan=plan.model_dump(mode="json"),
+                round_index=state.get("relevance_round", 0),
+                lookback_days=active_lookback_days,
+            )
+
+        except RecoveryIdentityError:
+            snapshot = None
+
+        if snapshot is not None:
+            warnings.append(
+                "Reused validated retrieval snapshot from durable "
+                "recovery storage; no new provider search requests "
+                "were issued."
+            )
+
+            return {
+                "raw_postings": snapshot["postings"],
+                "search_attempts": snapshot.get("search_attempts", []),
+                "tool_calls_used": snapshot.get("tool_calls_used", 0),
+                "retrieval_warnings": list(dict.fromkeys(warnings)),
+                "status": "filtering",
+            }
 
     logger.info(
         "Retrieval attempt %s | lookback=%s days | "
@@ -638,10 +694,32 @@ def retrieve_jobs(
         # 7. Return checkpoint-safe graph state
         # ----------------------------------------------------
 
+        snapshot_postings = [
+            posting.model_dump(mode="json") for posting in session.postings
+        ]
+
+        if settings.enable_durable_recovery and thread_id:
+            try:
+                write_retrieval_snapshot(
+                    retrieval_snapshot_path(settings.checkpoint_root, thread_id),
+                    thread_id=thread_id,
+                    hiring_request=state["hiring_request"].model_dump(mode="json"),
+                    search_plan=plan.model_dump(mode="json"),
+                    round_index=state.get("relevance_round", 0),
+                    lookback_days=active_lookback_days,
+                    postings=snapshot_postings,
+                    search_attempts=combined_attempts,
+                    tool_calls_used=previous_calls + session.tool_calls,
+                )
+
+            except Exception as exc:
+                logger.warning(
+                    "Retrieval snapshot persistence failed: %s",
+                    type(exc).__name__,
+                )
+
         return {
-            "raw_postings": [
-                posting.model_dump(mode="json") for posting in session.postings
-            ],
+            "raw_postings": snapshot_postings,
             "search_attempts": combined_attempts,
             "tool_calls_used": (previous_calls + session.tool_calls),
             "duplicates_removed": (
@@ -821,7 +899,32 @@ def filter_relevant_jobs(
 
     store_reserved = recovery_store.calls_reserved if recovery_store is not None else 0
 
-    used_calls = state_calls + store_reserved
+    # Execution-level invocation accounting (Phase 5.2E2) is
+    # persisted independently of reusable assessment content.
+    # A checkpoint fingerprint mismatch disables assessment
+    # recovery but must never grant a fresh call budget.
+    metadata_calls = 0
+
+    if settings.enable_durable_recovery and thread_id:
+        try:
+            metadata_calls = read_invocation_accounting(
+                execution_metadata_path(settings.checkpoint_root, thread_id),
+                "relevance",
+            )
+
+        except InvocationAccountingError as exc:
+            # Corrupted accounting fails safely with an
+            # actionable error instead of proceeding with a
+            # fresh budget.
+            raise RuntimeError(
+                "Durable invocation accounting is corrupted; "
+                "recovery cannot proceed without risking an "
+                "unbounded provider budget. "
+                f"Resolution: remove or repair "
+                f"{execution_metadata_path(settings.checkpoint_root, thread_id)}."
+            ) from exc
+
+    used_calls = max(state_calls, store_reserved, metadata_calls)
 
     durable_max_calls = max(
         1,
@@ -959,6 +1062,13 @@ def filter_relevant_jobs(
     inference_statistics = {
         **budget.as_dict(),
         **controller.statistics(),
+        # Task-scoped relevance telemetry (Phase 5.2C): the
+        # stage histogram is authoritative for this stage and
+        # cannot be contaminated by other stages or by
+        # cumulative counters from earlier retrieval rounds.
+        "batch_size_distribution": controller.stage_statistics(InferenceTask.RELEVANCE)[
+            "batch_size_distribution"
+        ],
         **execution_statistics,
         "assessment_coverage": {
             "expected": coverage_report.expected,
@@ -983,12 +1093,14 @@ def filter_relevant_jobs(
         budget.used_calls,
     )
 
-    if recovery_store is not None:
-        write_execution_metadata(
-            execution_metadata_path(
-                settings.checkpoint_root,
-                thread_id,
-            ),
+    if settings.enable_durable_recovery and thread_id:
+        metadata_path = execution_metadata_path(
+            settings.checkpoint_root,
+            thread_id,
+        )
+
+        update_execution_metadata(
+            metadata_path,
             {
                 "thread_id": thread_id,
                 "relevance_round": state.get("relevance_round", 0),
@@ -1002,6 +1114,11 @@ def filter_relevant_jobs(
                     "halted_reason": budget.halted_reason,
                 },
             },
+        )
+
+        record_invocation_accounting(
+            metadata_path,
+            {"relevance": budget.used_calls},
         )
 
     # --------------------------------------------------------

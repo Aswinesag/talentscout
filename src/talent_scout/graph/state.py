@@ -90,3 +90,7 @@ class ScoutState(TypedDict, total=False):
     synthesis_statistics: dict
     brief_verification: dict
     brief_status: Literal["verified"]
+
+    # Phase 5.2C: monotonic stage wall-clock timings (seconds),
+    # keyed by pipeline stage.
+    stage_timings: dict[str, float]

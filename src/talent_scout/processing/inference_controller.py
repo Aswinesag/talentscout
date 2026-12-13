@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -22,7 +24,15 @@ from talent_scout.processing.rate_limiter import (
 logger = logging.getLogger(__name__)
 
 
-def extract_token_usage(raw_response: Any) -> int | None:
+def extract_usage_details(raw_response: Any) -> dict[str, int] | None:
+    """Extract provider usage metadata without fabricating values.
+
+    Returns input/output/total token counts when valid metadata
+    exists; ``None`` when the provider reported nothing usable.
+    Missing metadata is never reported as measured zero
+    consumption.
+    """
+
     usage = getattr(raw_response, "usage_metadata", None)
 
     if not isinstance(usage, Mapping):
@@ -38,29 +48,36 @@ def extract_token_usage(raw_response: Any) -> int | None:
     if not isinstance(usage, Mapping):
         return None
 
-    total = usage.get("total_tokens")
+    def read(*keys: str) -> int | None:
+        for key in keys:
+            value = usage.get(key)
 
-    if isinstance(total, int) and not isinstance(total, bool) and total > 0:
-        return total
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                return value
 
-    input_tokens = usage.get(
-        "input_tokens",
-        usage.get("prompt_tokens"),
-    )
+        return None
 
-    output_tokens = usage.get(
-        "output_tokens",
-        usage.get("completion_tokens"),
-    )
+    input_tokens = read("input_tokens", "prompt_tokens")
+    output_tokens = read("output_tokens", "completion_tokens")
+    total_tokens = read("total_tokens")
 
-    if all(
-        isinstance(value, int) and not isinstance(value, bool) and value >= 0
-        for value in (input_tokens, output_tokens)
-    ):
-        total = input_tokens + output_tokens
-        return total if total > 0 else None
+    if total_tokens is None and input_tokens is not None and output_tokens is not None:
+        total_tokens = input_tokens + output_tokens
 
-    return None
+    if total_tokens is None or total_tokens <= 0:
+        return None
+
+    return {
+        "input_tokens": input_tokens or 0,
+        "output_tokens": output_tokens or 0,
+        "total_tokens": total_tokens,
+    }
+
+
+def extract_token_usage(raw_response: Any) -> int | None:
+    details = extract_usage_details(raw_response)
+
+    return None if details is None else details["total_tokens"]
 
 
 class InferenceController:
@@ -83,6 +100,31 @@ class InferenceController:
 
         self.allow_token_refunds = allow_token_refunds
 
+        # Settings-driven reconciliation configuration with safe
+        # defaults for lightweight test doubles that do not carry
+        # the newer configuration fields.
+        self.reconciliation_mode: str = getattr(
+            settings,
+            "inference_reconciliation_mode",
+            "conservative",
+        )
+
+        self.reconciliation_margin: float = getattr(
+            settings,
+            "inference_reconciliation_margin",
+            0.25,
+        )
+
+        self.min_charge_ratio: float = getattr(
+            settings,
+            "inference_min_charge_ratio",
+            0.70,
+        )
+
+        # Downward reconciliation is disabled for the remainder
+        # of the execution after any provider rate-limit event.
+        self.buffered_reconciliation_enabled: bool = True
+
         self.rate_limit_events = 0
         self.successful_requests = 0
         self.failed_requests = 0
@@ -98,6 +140,172 @@ class InferenceController:
         self.batch_count = 0
         self.batch_size_distribution: dict[int, int] = {}
 
+        # Task-scoped telemetry (Phase 5.2C). Global counters
+        # above remain the additive execution totals.
+        self._stage_counters: dict[str, dict[str, Any]] = {}
+
+        # Reservation bookkeeping: task attribution, observed
+        # usage and single-shot reconciliation guards.
+        self._reservation_tasks: dict[int, InferenceTask | None] = {}
+        self._pending_usage: dict[int, dict[str, int]] = {}
+        self._finalized_reservations: set[int] = set()
+        self._diagnostic_index: dict[int, dict[str, Any]] = {}
+
+        # Reservation diagnostics (Phase 5.2B).
+        self.reservation_diagnostics: list[dict[str, Any]] = []
+
+    # ------------------------------------------------------------------
+    # Stage bookkeeping helpers
+    # ------------------------------------------------------------------
+
+    def _stage(self, task: InferenceTask | str | None) -> dict[str, Any]:
+        key = str(task) if task is not None else "legacy"
+
+        if key not in self._stage_counters:
+            self._stage_counters[key] = {
+                "task": key,
+                "planned_batches": 0,
+                "attempted_batches": 0,
+                "successful_batches": 0,
+                "failed_batches": 0,
+                "logical_invocations": 0,
+                "retry_invocations": 0,
+                "batch_size_distribution": {},
+                "reserved_tokens": 0,
+                "actual_tokens_reported": 0,
+                "effective_token_charge": 0,
+                "requests_with_usage": 0,
+                "requests_without_usage": 0,
+                "admission_waiting_seconds": 0.0,
+                "provider_invocation_seconds": 0.0,
+                "stage_wall_clock_seconds": 0.0,
+                "rate_limit_events": 0,
+                "oversized_records": 0,
+                "restored_assessments": 0,
+                "safety_fallbacks": 0,
+            }
+
+        return self._stage_counters[key]
+
+    def register_planned_batches(
+        self,
+        count: int,
+        *,
+        task: InferenceTask | str | None = None,
+    ) -> None:
+        """Record the number of batches the planner produced."""
+
+        if count < 0:
+            raise ValueError("Planned batch count cannot be negative.")
+
+        self._stage(task)["planned_batches"] += count
+
+    def register_success(self, *, task: InferenceTask | str | None = None) -> None:
+        self.successful_requests += 1
+        self._stage(task)["successful_batches"] += 1
+
+    def register_failure(self, *, task: InferenceTask | str | None = None) -> None:
+        self.failed_requests += 1
+        self._stage(task)["failed_batches"] += 1
+
+    def register_invocation(
+        self,
+        batch_size: int,
+        *,
+        task: InferenceTask | str | None = None,
+        is_retry: bool = False,
+        duration_seconds: float | None = None,
+    ) -> None:
+        """Record one logical model invocation for a batch."""
+
+        if batch_size < 1:
+            raise ValueError("Batch size must be positive.")
+
+        self.logical_invocations += 1
+        self.batch_count += 1
+        self.batch_size_distribution[batch_size] = (
+            self.batch_size_distribution.get(batch_size, 0) + 1
+        )
+
+        stage = self._stage(task)
+        stage["logical_invocations"] += 1
+        stage["attempted_batches"] += 1
+
+        if is_retry:
+            stage["retry_invocations"] += 1
+
+        stage["batch_size_distribution"][batch_size] = (
+            stage["batch_size_distribution"].get(batch_size, 0) + 1
+        )
+
+        if duration_seconds is not None:
+            if duration_seconds < 0:
+                raise ValueError("Invocation duration cannot be negative.")
+
+            stage["provider_invocation_seconds"] += duration_seconds
+
+    def register_invocation_duration(
+        self,
+        seconds: float,
+        *,
+        task: InferenceTask | str | None = None,
+    ) -> None:
+        """Record provider invocation duration for the last attempt."""
+
+        if seconds < 0:
+            raise ValueError("Invocation duration cannot be negative.")
+
+        self._stage(task)["provider_invocation_seconds"] += seconds
+
+    def register_oversized(
+        self,
+        count: int = 1,
+        *,
+        task: InferenceTask | str | None = None,
+    ) -> None:
+        """Record records that exceeded the task token allowance."""
+
+        if count < 1:
+            raise ValueError("Oversized record count must be positive.")
+
+        self.oversized_records += count
+        self._stage(task)["oversized_records"] += count
+
+    def register_restored(
+        self,
+        count: int = 1,
+        *,
+        task: InferenceTask | str | None = None,
+    ) -> None:
+        """Record assessments restored from durable checkpoints."""
+
+        if count < 0:
+            raise ValueError("Restored assessment count cannot be negative.")
+
+        self.restored_assessments += count
+        self._stage(task)["restored_assessments"] += count
+
+    def register_stage_duration(
+        self,
+        seconds: float,
+        *,
+        task: InferenceTask | str | None = None,
+    ) -> None:
+        if seconds < 0:
+            raise ValueError("Stage duration cannot be negative.")
+
+        self._stage(task)["stage_wall_clock_seconds"] += seconds
+
+    def _stage_token_charge(self, stage: dict[str, Any], charge: int) -> None:
+        stage["effective_token_charge"] += charge
+
+    # ------------------------------------------------------------------
+    # Estimation and admission
+    # ------------------------------------------------------------------
+
+    def _policy(self, task: InferenceTask | str):
+        return get_policy(task, self.settings)
+
     def estimate_request(
         self,
         messages: list[BaseMessage],
@@ -106,7 +314,7 @@ class InferenceController:
         posting_count: int = 0,
     ) -> int:
         if task is not None:
-            return get_policy(task).estimate(
+            return self._policy(task).estimate(
                 messages,
                 posting_count,
             )
@@ -129,6 +337,39 @@ class InferenceController:
             + self.settings.relevance_output_token_reserve
         )
 
+    def estimate_request_components(
+        self,
+        messages: list[BaseMessage],
+        *,
+        task: InferenceTask | str,
+        posting_count: int = 0,
+    ) -> dict[str, int]:
+        """Return the reservation components of one request."""
+
+        policy = self._policy(task)
+
+        serialized = json.dumps(
+            [
+                {
+                    "type": message.type,
+                    "content": message.content,
+                }
+                for message in messages
+            ],
+            ensure_ascii=False,
+        )
+
+        message_tokens = estimate_tokens(serialized)
+        schema_tokens = policy.schema_tokens
+        output_tokens = policy.output_budget(posting_count)
+
+        return {
+            "estimated_message_tokens": message_tokens,
+            "estimated_schema_tokens": schema_tokens,
+            "estimated_output_tokens": output_tokens,
+            "total_reservation": (message_tokens + schema_tokens + output_tokens),
+        }
+
     def acquire(
         self,
         messages: list[BaseMessage],
@@ -136,11 +377,23 @@ class InferenceController:
         task: InferenceTask | str | None = None,
         posting_count: int = 0,
     ) -> Reservation:
-        tokens = self.estimate_request(
-            messages,
-            task=task,
-            posting_count=posting_count,
-        )
+        components: dict[str, int] = {}
+
+        if task is not None:
+            components = self.estimate_request_components(
+                messages,
+                task=task,
+                posting_count=posting_count,
+            )
+
+            tokens = components["total_reservation"]
+
+        else:
+            tokens = self.estimate_request(
+                messages,
+                task=task,
+                posting_count=posting_count,
+            )
 
         logger.info(
             "Inference admission | task=%s | estimated tokens=%s",
@@ -148,79 +401,294 @@ class InferenceController:
             tokens,
         )
 
-        return self.limiter.acquire(tokens)
+        admitted_at = time.perf_counter()
+
+        reservation = self.limiter.acquire(tokens)
+
+        wait_seconds = time.perf_counter() - admitted_at
+
+        if task is not None:
+            stage = self._stage(task)
+            stage["reserved_tokens"] += tokens
+            stage["admission_waiting_seconds"] += wait_seconds
+
+            self._reservation_tasks[id(reservation)] = InferenceTask(task)
+
+            diagnostic = {
+                "task": str(task),
+                "posting_count": posting_count,
+                **components,
+                "total_reservation": tokens,
+                "actual_input_tokens": None,
+                "actual_output_tokens": None,
+                "actual_total_tokens": None,
+                "effective_charge": tokens,
+                "reservation_overhead": 0,
+                "estimation_error": None,
+                "reconciliation_mode": self.reconciliation_mode,
+                "safety_fallback": False,
+                "admission_waiting_seconds": round(
+                    wait_seconds,
+                    6,
+                ),
+            }
+
+            self.reservation_diagnostics.append(diagnostic)
+
+            self._diagnostic_index[id(reservation)] = diagnostic
+
+        return reservation
+
+    # ------------------------------------------------------------------
+    # Usage observation and reconciliation
+    # ------------------------------------------------------------------
+
+    def _effective_buffered_charge(
+        self,
+        reserved: int,
+        actual: int,
+    ) -> int:
+        """Compute the buffered effective charge.
+
+        The charge is the greatest of:
+
+        1. Actual usage plus the configured safety margin.
+        2. The original reservation scaled by the minimum
+           charge ratio.
+        3. Actual usage itself.
+
+        All values are rounded upward; the provider is never
+        charged less than its reported consumption.
+        """
+
+        with_margin = math.ceil(actual * (1.0 + self.reconciliation_margin))
+        floor = math.ceil(reserved * self.min_charge_ratio)
+
+        return max(with_margin, floor, actual)
 
     def record_usage(
         self,
         reservation: Reservation,
         raw_response: Any,
     ) -> None:
-        actual = extract_token_usage(raw_response)
+        """Observe provider usage for one admitted request.
+
+        Conservative mode reconciles upward immediately
+        (never below the original reservation). Buffered mode
+        stages the observation until semantic validation
+        authorizes downward reconciliation; failed or ineligible
+        requests retain conservative accounting.
+        """
+
+        details = extract_usage_details(raw_response)
+        actual = None if details is None else details["total_tokens"]
+
+        task = self._reservation_tasks.get(id(reservation))
+        stage = self._stage(task)
 
         if actual is None:
             self.requests_without_usage += 1
+            stage["requests_without_usage"] += 1
+
+            if details is None:
+                logger.info(
+                    "Inference usage | reserved=%s | actual=unavailable",
+                    reservation.tokens,
+                )
+
             return
 
         self.requests_with_usage += 1
         self.actual_tokens_reported += actual
+        stage["requests_with_usage"] += 1
+        stage["actual_tokens_reported"] += actual
+
+        for diagnostic in reversed(self.reservation_diagnostics):
+            if id(reservation) in self._finalized_reservations:
+                break
+
+            if diagnostic.get("total_reservation") == reservation.tokens:
+                diagnostic["actual_input_tokens"] = details["input_tokens"]
+                diagnostic["actual_output_tokens"] = details["output_tokens"]
+                diagnostic["actual_total_tokens"] = actual
+                break
+
+        self._pending_usage[id(reservation)] = dict(details)
+
+        if self.reconciliation_mode != "buffered_actual":
+            self._apply_charge(
+                reservation,
+                max(reservation.tokens, actual),
+                actual,
+                safety_fallback=False,
+            )
+
+        logger.info(
+            "Inference usage | reserved=%s | actual=%s | mode=%s",
+            reservation.tokens,
+            actual,
+            self.reconciliation_mode,
+        )
+
+    def _apply_charge(
+        self,
+        reservation: Reservation,
+        charge: int,
+        actual: int | None,
+        *,
+        safety_fallback: bool,
+    ) -> bool:
+        """Apply one final charge to an active reservation.
+
+        Returns ``False`` when the reservation is no longer in
+        the limiter window (expired or already pruned); no
+        capacity is created in that case.
+        """
+
+        key = id(reservation)
+
+        if key in self._finalized_reservations:
+            # Duplicate reconciliation would artificially create
+            # window capacity; a reservation is charged once.
+            return False
+
+        task = self._reservation_tasks.get(key)
 
         reconciled = self.limiter.reconcile(
             reservation,
-            actual,
-            allow_refund=self.allow_token_refunds,
+            charge,
+            allow_refund=True,
         )
 
-        if reconciled:
-            self.reconciled_requests += 1
+        self._finalized_reservations.add(key)
 
-        logger.info(
-            "Inference usage | reserved=%s | actual=%s | reconciled=%s | refunds=%s",
+        self._pending_usage.pop(key, None)
+        self._reservation_tasks.pop(key, None)
+
+        if not reconciled:
+            return False
+
+        self.reconciled_requests += 1
+
+        if task is not None:
+            self._stage_token_charge(self._stage(task), charge)
+
+        if actual is not None:
+            diagnostic = self._diagnostic_index.pop(key, None)
+
+            if diagnostic is not None:
+                diagnostic["effective_charge"] = charge
+                diagnostic["reservation_overhead"] = (
+                    diagnostic["total_reservation"] - charge
+                )
+                diagnostic["estimation_error"] = (
+                    diagnostic["total_reservation"] - actual
+                )
+                diagnostic["safety_fallback"] = safety_fallback
+
+        return True
+
+    def authorize_reconciliation(
+        self,
+        reservation: Reservation,
+    ) -> bool:
+        """Apply buffered reconciliation after semantic validation.
+
+        Only eligible successful requests reach this point:
+        valid usage metadata exists, structured parsing and
+        semantic validation both succeeded, buffered mode is
+        active, and no rate-limit fallback was triggered.
+        """
+
+        if self.reconciliation_mode != "buffered_actual":
+            return False
+
+        if not self.buffered_reconciliation_enabled:
+            return self.reject_reconciliation(reservation)
+
+        key = id(reservation)
+
+        pending = self._pending_usage.get(key)
+
+        if pending is None:
+            return False
+
+        effective = self._effective_buffered_charge(
             reservation.tokens,
-            actual,
-            reconciled,
-            self.allow_token_refunds,
+            pending["total_tokens"],
         )
 
-    def register_success(self) -> None:
-        self.successful_requests += 1
-
-    def register_failure(self) -> None:
-        self.failed_requests += 1
-
-    def register_invocation(self, batch_size: int) -> None:
-        """Record one logical model invocation for a batch."""
-
-        if batch_size < 1:
-            raise ValueError("Batch size must be positive.")
-
-        self.logical_invocations += 1
-        self.batch_count += 1
-        self.batch_size_distribution[batch_size] = (
-            self.batch_size_distribution.get(batch_size, 0) + 1
+        return bool(
+            self._apply_charge(
+                reservation,
+                effective,
+                pending["total_tokens"],
+                safety_fallback=False,
+            )
         )
 
-    def register_oversized(self, count: int = 1) -> None:
-        """Record records that exceeded the task token allowance."""
+    def reject_reconciliation(
+        self,
+        reservation: Reservation,
+    ) -> bool:
+        """Retain conservative accounting for an ineligible request.
 
-        if count < 1:
-            raise ValueError("Oversized record count must be positive.")
+        Used for malformed responses, semantic validation
+        failures, missing metadata handling and rate-limit
+        fallbacks. The reservation is charged the greater of
+        its original estimate and the observed usage.
+        """
 
-        self.oversized_records += count
+        key = id(reservation)
 
-    def register_restored(self, count: int = 1) -> None:
-        """Record assessments restored from durable checkpoints."""
+        if key in self._finalized_reservations:
+            return False
 
-        if count < 0:
-            raise ValueError("Restored assessment count cannot be negative.")
+        pending = self._pending_usage.get(key)
 
-        self.restored_assessments += count
+        if pending is None:
+            self._finalized_reservations.add(key)
+            self._pending_usage.pop(key, None)
+            self._reservation_tasks.pop(key, None)
+            return False
+
+        charge = max(reservation.tokens, pending["total_tokens"])
+
+        task = self._reservation_tasks.get(key)
+
+        applied = self._apply_charge(
+            reservation,
+            charge,
+            pending["total_tokens"],
+            safety_fallback=True,
+        )
+
+        if applied and task is not None:
+            self._stage(task)["safety_fallbacks"] += 1
+
+        return applied
+
+    # ------------------------------------------------------------------
+    # Failure handling
+    # ------------------------------------------------------------------
 
     def register_rate_limit(
         self,
         error: Exception,
         attempt: int,
+        *,
+        task: InferenceTask | str | None = None,
     ) -> float:
         self.rate_limit_events += 1
+
+        stage = self._stage(task)
+        stage["rate_limit_events"] += 1
+
+        # A provider rate-limit event proves that window
+        # accounting matters; downward reconciliation is disabled
+        # for the remainder of the execution and conservative
+        # accounting is preserved for subsequent requests.
+        self.buffered_reconciliation_enabled = False
 
         response = getattr(error, "response", None)
         headers = getattr(response, "headers", {})
@@ -242,6 +710,25 @@ class InferenceController:
 
         return delay
 
+    # ------------------------------------------------------------------
+    # Reporting
+    # ------------------------------------------------------------------
+
+    def stage_statistics(self, task: InferenceTask | str) -> dict[str, Any]:
+        stage = self._stage(task)
+
+        return {
+            **stage,
+            "batch_size_distribution": dict(
+                sorted(
+                    stage["batch_size_distribution"].items(),
+                    key=lambda item: int(item[0]),
+                ),
+            ),
+            "reconciliation_mode": self.reconciliation_mode,
+            "buffered_reconciliation_enabled": (self.buffered_reconciliation_enabled),
+        }
+
     def statistics(self) -> dict[str, Any]:
         return {
             **self.limiter.statistics(),
@@ -253,11 +740,16 @@ class InferenceController:
             "requests_without_usage": self.requests_without_usage,
             "reconciled_requests": self.reconciled_requests,
             "token_refunds_enabled": self.allow_token_refunds,
+            "reconciliation_mode": self.reconciliation_mode,
+            "buffered_reconciliation_enabled": (self.buffered_reconciliation_enabled),
             "logical_invocations": self.logical_invocations,
             "oversized_records": self.oversized_records,
             "restored_assessments": self.restored_assessments,
             "batch_count": self.batch_count,
             "batch_size_distribution": dict(
                 sorted(self.batch_size_distribution.items()),
+            ),
+            "reservation_diagnostics": list(
+                self.reservation_diagnostics,
             ),
         }

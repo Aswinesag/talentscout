@@ -240,7 +240,11 @@ def synthesize_narrative(
                     response = structured.invoke(messages)
 
                     if controller is not None:
-                        controller.register_invocation(1)
+                        controller.register_invocation(
+                            1,
+                            task=InferenceTask.SYNTHESIS,
+                            is_retry=bool(attempt),
+                        )
 
                         discretionary = parse_structured_response(
                             response,
@@ -270,7 +274,10 @@ def synthesize_narrative(
                     statistics["failure_types"].append(type(exc).__name__)
 
                     if controller is not None:
-                        controller.register_failure()
+                        if reservation is not None:
+                            controller.reject_reconciliation(reservation)
+
+                        controller.register_failure(task=InferenceTask.SYNTHESIS)
 
                     repair_reason = str(exc)
 
@@ -289,7 +296,10 @@ def synthesize_narrative(
                     statistics["failure_types"].append(type(exc).__name__)
 
                     if controller is not None:
-                        controller.register_failure()
+                        if reservation is not None:
+                            controller.reject_reconciliation(reservation)
+
+                        controller.register_failure(task=InferenceTask.SYNTHESIS)
 
                     break
 
@@ -298,10 +308,14 @@ def synthesize_narrative(
                     statistics["failure_types"].append(type(exc).__name__)
 
                     if controller is not None:
-                        controller.register_failure()
+                        if reservation is not None:
+                            controller.reject_reconciliation(reservation)
+
+                        controller.register_failure(task=InferenceTask.SYNTHESIS)
                         controller.register_rate_limit(
                             exc,
                             attempt,
+                            task=InferenceTask.SYNTHESIS,
                         )
 
                     # Prefer a verified report over another
@@ -313,7 +327,10 @@ def synthesize_narrative(
                     statistics["failure_types"].append(type(exc).__name__)
 
                     if controller is not None:
-                        controller.register_failure()
+                        if reservation is not None:
+                            controller.reject_reconciliation(reservation)
+
+                        controller.register_failure(task=InferenceTask.SYNTHESIS)
 
                     repair_reason = (
                         "Previous response could not be "
@@ -326,7 +343,10 @@ def synthesize_narrative(
                     statistics["successful_invocations"] += 1
 
                     if controller is not None:
-                        controller.register_success()
+                        if reservation is not None:
+                            controller.authorize_reconciliation(reservation)
+
+                        controller.register_success(task=InferenceTask.SYNTHESIS)
 
                     return SynthesisResult(
                         selection=selection,

@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Callable
 
 from langchain_core.language_models import BaseChatModel
@@ -87,6 +88,35 @@ def guarded_execution(
         }
 
 
+def timed_execution(
+    operation: Callable[[ScoutState], dict],
+    state: ScoutState,
+    node_name: str,
+    stage_name: str,
+) -> dict:
+    """Execute a node and record its monotonic wall-clock duration.
+
+    Stage timings are merged with previously recorded timings so
+    each node's partial state update carries the cumulative map
+    forward without discarding earlier measurements.
+    """
+
+    started = time.perf_counter()
+
+    result = guarded_execution(operation, state, node_name)
+
+    elapsed = time.perf_counter() - started
+
+    if isinstance(result, dict):
+        timings = dict(state.get("stage_timings", {}))
+
+        timings[stage_name] = round(elapsed, 6)
+
+        result["stage_timings"] = timings
+
+    return result
+
+
 def build_graph(
     settings: Settings | None = None,
     llm: BaseChatModel | None = None,
@@ -149,19 +179,20 @@ def build_graph(
     def assessment_node(
         state: ScoutState,
     ) -> dict:
-        return guarded_execution(
+        return timed_execution(
             lambda current: assess_request(
                 current,
                 llm,
             ),
             state,
             "assess",
+            "intake",
         )
 
     def planning_node(
         state: ScoutState,
     ) -> dict:
-        return guarded_execution(
+        return timed_execution(
             lambda current: plan_search(
                 current,
                 llm,
@@ -169,6 +200,7 @@ def build_graph(
             ),
             state,
             "plan",
+            "planning",
         )
 
     def assessment_router(
@@ -269,22 +301,25 @@ def build_graph(
 
     def retrieval_node(
         state: ScoutState,
+        config: RunnableConfig,
     ) -> dict:
-        return guarded_execution(
+        return timed_execution(
             lambda current: retrieve_jobs(
                 current,
                 llm,
                 settings,
+                config=config,
             ),
             state,
             "retrieve_jobs",
+            "retrieval",
         )
 
     def relevance_node(
         state: ScoutState,
         config: RunnableConfig,
     ) -> dict:
-        return guarded_execution(
+        return timed_execution(
             lambda current: filter_relevant_jobs(
                 current,
                 relevance_llm,
@@ -294,6 +329,7 @@ def build_graph(
             ),
             state,
             "filter_relevance",
+            "relevance",
         )
 
     def broadening_node(
@@ -431,14 +467,15 @@ def build_graph(
     if enable_analytics:
 
         def market_node(state: ScoutState) -> dict:
-            return guarded_execution(
+            return timed_execution(
                 analyze_market_node,
                 state,
                 "analyze_market",
+                "market_analytics",
             )
 
         def skills_node(state: ScoutState, config: RunnableConfig) -> dict:
-            return guarded_execution(
+            return timed_execution(
                 lambda current: extract_skills_node(
                     current,
                     relevance_llm,
@@ -448,13 +485,15 @@ def build_graph(
                 ),
                 state,
                 "extract_skills",
+                "skill_extraction",
             )
 
         def intelligence_node(state: ScoutState) -> dict:
-            return guarded_execution(
+            return timed_execution(
                 finalize_intelligence_node,
                 state,
                 "finalize_intelligence",
+                "intelligence",
             )
 
         workflow.add_node(
@@ -502,12 +541,13 @@ def build_graph(
         if enable_brief:
 
             def reporting_node(state: ScoutState, config: RunnableConfig) -> dict:
-                return guarded_execution(
+                return timed_execution(
                     lambda current: generate_brief_node(
                         current, config, relevance_llm, relevance_controller
                     ),
                     state,
                     "generate_hiring_brief",
+                    "brief_synthesis",
                 )
 
             workflow.add_node("generate_hiring_brief", reporting_node)

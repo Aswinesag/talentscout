@@ -23,6 +23,7 @@ from uuid import UUID
 from talent_scout.config import Settings
 from talent_scout.processing.durable_assessments import (
     DurableAssessmentStore,
+    fingerprint,
 )
 from talent_scout.processing.persistence import atomic_write_json
 from talent_scout.processing.relevance import build_posting_payload
@@ -184,3 +185,194 @@ def read_execution_metadata(path: Path) -> dict | None:
         return None
 
     return data if isinstance(data, dict) else None
+
+
+class InvocationAccountingError(RuntimeError):
+    """Cumulative invocation accounting metadata is corrupted."""
+
+
+def update_execution_metadata(path: Path, payload: dict) -> None:
+    """Merge updates into execution metadata without losing fields.
+
+    The file is read, merged and rewritten atomically so that
+    accounting written by one stage is preserved when another
+    stage updates its own section.
+    """
+
+    existing = read_execution_metadata(path) or {}
+
+    record = {
+        **existing,
+        **payload,
+        "version": 1,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+
+    try:
+        atomic_write_json(path, record)
+
+    except Exception as exc:
+        logger.warning(
+            "Execution metadata persistence failed: %s",
+            type(exc).__name__,
+        )
+
+
+def read_invocation_accounting(path: Path, task: str) -> int:
+    """Read cumulative reserved provider calls for one task.
+
+    Returns 0 when no metadata exists yet. Corrupted or invalid
+    accounting fails safely with ``InvocationAccountingError``
+    instead of granting a fresh call budget.
+    """
+
+    if not Path(path).exists():
+        return 0
+
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+
+    except (OSError, ValueError) as exc:
+        raise InvocationAccountingError(
+            "Corrupted invocation accounting metadata."
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise InvocationAccountingError("Corrupted invocation accounting metadata.")
+
+    accounting = data.get("invocation_accounting")
+
+    if accounting is None:
+        return 0
+
+    if not isinstance(accounting, dict):
+        raise InvocationAccountingError("Corrupted invocation accounting metadata.")
+
+    value = accounting.get(task, 0)
+
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise InvocationAccountingError(
+            f"Corrupted invocation accounting for task '{task}'."
+        )
+
+    return value
+
+
+def record_invocation_accounting(path: Path, accounting: dict[str, int]) -> None:
+    """Persist cumulative invocation accounting atomically."""
+
+    existing = read_execution_metadata(path) or {}
+
+    merged = dict(existing.get("invocation_accounting") or {})
+
+    for task, calls in accounting.items():
+        merged[task] = max(int(merged.get(task, 0) or 0), int(calls))
+
+    update_execution_metadata(path, {"invocation_accounting": merged})
+
+
+# ------------------------------------------------------------------
+# Retrieval snapshot (Phase 5.2E3)
+# ------------------------------------------------------------------
+
+
+def retrieval_snapshot_path(base: Path | str, thread_id: str) -> Path:
+    return checkpoint_directory(base, thread_id) / "retrieval_snapshot.json"
+
+
+def dataset_fingerprint(
+    hiring_request: dict,
+    search_plan: dict,
+    round_index: int,
+    lookback_days: int,
+) -> str:
+    return fingerprint(
+        {
+            "hiring_request": hiring_request,
+            "search_plan": search_plan,
+            "relevance_round": round_index,
+            "lookback_days": lookback_days,
+        }
+    )
+
+
+def write_retrieval_snapshot(
+    path: Path,
+    *,
+    thread_id: str,
+    hiring_request: dict,
+    search_plan: dict,
+    round_index: int,
+    lookback_days: int,
+    postings: list[dict],
+    search_attempts: list[dict],
+    tool_calls_used: int,
+) -> None:
+    """Persist a validated retrieval snapshot atomically.
+
+    The snapshot allows compatible assessment-level recovery to
+    reuse already retrieved postings instead of issuing new
+    provider requests. This is not LangGraph execution recovery.
+    """
+
+    record = {
+        "version": 1,
+        "thread_id": canonical_thread_id(thread_id),
+        "hiring_request": hiring_request,
+        "search_plan": search_plan,
+        "relevance_round": round_index,
+        "lookback_days": lookback_days,
+        "postings": postings,
+        "search_attempts": search_attempts,
+        "tool_calls_used": tool_calls_used,
+        "dataset_fingerprint": dataset_fingerprint(
+            hiring_request,
+            search_plan,
+            round_index,
+            lookback_days,
+        ),
+    }
+
+    atomic_write_json(path, record)
+
+
+def read_retrieval_snapshot(
+    path: Path,
+    *,
+    hiring_request: dict,
+    search_plan: dict,
+    round_index: int,
+    lookback_days: int,
+) -> dict | None:
+    """Return a compatible retrieval snapshot, or ``None``.
+
+    Incompatible or corrupted snapshots are never reused; the
+    caller proceeds with a fresh retrieval in that case.
+    """
+
+    if not Path(path).exists():
+        return None
+
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+
+    except (OSError, ValueError):
+        return None
+
+    if not isinstance(data, dict) or data.get("version") != 1:
+        return None
+
+    expected = dataset_fingerprint(
+        hiring_request,
+        search_plan,
+        round_index,
+        lookback_days,
+    )
+
+    if data.get("dataset_fingerprint") != expected:
+        return None
+
+    if not isinstance(data.get("postings"), list):
+        return None
+
+    return data
