@@ -95,13 +95,17 @@ completion under free-tier provider quotas.
 Tasks can use different models via `RELEVANCE_MODEL`,
 `SKILL_MODEL` and `SYNTHESIS_MODEL`. Unset settings inherit the
 legacy allocation (skills follow `RELEVANCE_MODEL`, synthesis
-follows `GROQ_MODEL`).
+follows `GROQ_MODEL`; synthesis never inherits the relevance
+model).
 
-> **Experimental.** The hybrid profile below has not completed
-> live validation. Do not treat it as production-ready.
+The hybrid profile below completed live validation: a full
+20-posting benchmark with 20/20 relevance completion, 4/4 skill
+completion, a verified hiring brief with complete execution and
+LLM-verified synthesis, and zero rate-limit events
+([docs/benchmarks.md](benchmarks.md)).
 
 ```env
-# Experimental hybrid profile
+# Validated hybrid profile (accepted production allocation)
 GROQ_MODEL=openai/gpt-oss-120b      # orchestration + synthesis
 RELEVANCE_MODEL=qwen/qwen3.8-27b    # relevance assessment
 SKILL_MODEL=openai/gpt-oss-20b      # skill extraction

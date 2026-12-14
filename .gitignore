@@ -50,8 +50,13 @@ Desktop.ini
 *_live_acceptance.txt
 phase*_benchmark.txt
 
+# Root-level diagnostic snapshots and session logs
+/*.txt
+
 # Local diagnostics
 .scratch/
+scratch_audit/
+check_qwen.py
 *.log
 
 # Research artifacts

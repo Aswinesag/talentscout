@@ -5,7 +5,7 @@ implementation modules, automated tests, live validation
 evidence and known limitations. Status labels:
 
 - **Implemented** — production code exists.
-- **Tested** — covered by the automated suite (518+ tests).
+- **Tested** — covered by the automated suite (807 tests).
 - **Live validated** — exercised against real Adzuna/Groq
   providers in the Phase 5.2 frozen benchmark and earlier live
   runs.
@@ -34,8 +34,8 @@ still unverified.
 | Structured model output | `processing/structured_inference.py` | `tests/unit/test_structured_inference.py` | Yes | Raw-response capture on supported models |
 | Adaptive batch planning | `processing/inference_batches.py`, `adaptive_batching.py` | `tests/unit/test_adaptive_inference.py` | Yes | Batch-size limits unchanged for benchmark comparability |
 | Relevance assessment | `processing/relevance.py` | `tests/unit/test_relevance.py`, `test_adaptive_inference.py` | Yes (20/20 in frozen benchmark) | — |
-| Skill extraction | `analytics/skill_extraction.py` | `tests/unit/test_skill_extraction.py` | Yes (4/5 in latest benchmark) | One batch incomplete under rate-limit degradation |
-| Synthesis | `reporting/synthesis.py` | `tests/unit/test_synthesis.py` | Partial (fallback verified live; live synthesis unavailable in latest benchmark) | Deterministic fallback proven live |
+| Skill extraction | `analytics/skill_extraction.py` | `tests/unit/test_skill_extraction.py` | Yes (4/4 hybrid benchmark; 5/5 latest live run) | Zero verified skills in the latest live run traced to provider-truncated descriptions |
+| Synthesis | `reporting/synthesis.py` | `tests/unit/test_synthesis.py` | Yes (LLM-verified synthesis in the hybrid benchmark and latest live run; deterministic fallback verified live earlier) | — |
 | Token accounting | `processing/inference_controller.py`, `rate_limiter.py` | `tests/unit/test_token_reconciliation.py`, `test_inference_accounting_integrity.py` | Yes | Telemetry-only defect fixed; admission unaffected |
 | Persistent call budget | `processing/inference_budget.py`, `durable_assessments.py` | `tests/unit/test_durable_assessments.py`, `tests/integration/test_recovery_budget_safety.py` | Yes | Single-writer store; no distributed locking |
 | Assessment-level recovery | `processing/recovery.py`, `graph/nodes/retrieval.py` | `tests/integration/test_inference_recovery.py` | Yes | Compatible fingerprints only; retrieval changes may force re-execution |
