@@ -1,0 +1,346 @@
+{
+  "schema_version": "4.0",
+  "role": "Data Analyst",
+  "location": "Bangalore",
+  "country_code": "in",
+  "generated_at": "2026-12-13T10:28:26.166069Z",
+  "narrative": {
+    "executive_summary": [
+      "The exact-match sample contains 6 confirmed job postings.",
+      "A defensible salary benchmark is unavailable for the exact-match sample; 0 usable salary observations were retained.",
+      "advanced analytics was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred."
+    ],
+    "summary_evidence_ids": [
+      "exact_match.demand.count",
+      "exact_match.compensation.unavailable",
+      "exact_match.skills.002"
+    ],
+    "demand_insights": [
+      {
+        "insight_id": "insight:exact_match.demand.count",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "The exact-match sample contains 6 confirmed job postings.",
+        "confidence": "Low",
+        "supporting_posting_count": 6,
+        "denominator": 6,
+        "evidence_id": "exact_match.demand.count",
+        "posting_ids": [
+          "adzuna:in:6000805227",
+          "adzuna:in:6000805333",
+          "adzuna:in:6000814523",
+          "adzuna:in:6001461608",
+          "adzuna:in:6002218969",
+          "adzuna:in:6002220974"
+        ],
+        "limitations": [
+          "Observed postings represent the retrieved sample, not total market vacancies.",
+          "Employer frequency does not measure market-wide employer share.",
+          "Publication dates do not establish whether a vacancy has since been filled.",
+          "Very small sample; demand patterns may not be representative."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.employer.001",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "Cisco accounts for 2 of 6 postings in the exact-match sample (33.33%).",
+        "confidence": "Low",
+        "supporting_posting_count": 2,
+        "denominator": 6,
+        "evidence_id": "exact_match.demand.employer.001",
+        "posting_ids": [
+          "adzuna:in:6001461608",
+          "adzuna:in:6002218969"
+        ],
+        "limitations": [
+          "Observed employer concentration is not a measure of total market share."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.employer.002",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "Kyndryl accounts for 1 of 6 postings in the exact-match sample (16.67%).",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.demand.employer.002",
+        "posting_ids": [
+          "adzuna:in:6000805227"
+        ],
+        "limitations": [
+          "Observed employer concentration is not a measure of total market share."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.employer.003",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "Labcorp accounts for 1 of 6 postings in the exact-match sample (16.67%).",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.demand.employer.003",
+        "posting_ids": [
+          "adzuna:in:6000805333"
+        ],
+        "limitations": [
+          "Observed employer concentration is not a measure of total market share."
+        ]
+      }
+    ],
+    "compensation_insights": [
+      {
+        "insight_id": "insight:exact_match.compensation.disclosure",
+        "category": "compensation",
+        "cohort": "exact_match",
+        "statement": "Employer-disclosed salary information was available in 0 of 6 postings in the exact-match sample (0.00%).",
+        "confidence": "Low",
+        "supporting_posting_count": 0,
+        "denominator": 6,
+        "evidence_id": "exact_match.compensation.disclosure",
+        "posting_ids": [],
+        "limitations": [
+          "Only provider-marked non-predicted salaries are treated as disclosed.",
+          "Provider salary provenance is not independently verified against employer advertisements.",
+          "Adzuna salary periods and currencies may have been inferred during normalization.",
+          "No currency conversion was performed.",
+          "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+          "No usable disclosed salaries; no compensation benchmark was calculated.",
+          "Salary disclosure is below 30%; selection bias may be substantial."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.compensation.unavailable",
+        "category": "compensation",
+        "cohort": "exact_match",
+        "statement": "A defensible salary benchmark is unavailable for the exact-match sample; 0 usable salary observations were retained.",
+        "confidence": "Low",
+        "supporting_posting_count": 0,
+        "denominator": 6,
+        "evidence_id": "exact_match.compensation.unavailable",
+        "posting_ids": [],
+        "limitations": [
+          "Only provider-marked non-predicted salaries are treated as disclosed.",
+          "Provider salary provenance is not independently verified against employer advertisements.",
+          "Adzuna salary periods and currencies may have been inferred during normalization.",
+          "No currency conversion was performed.",
+          "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+          "No usable disclosed salaries; no compensation benchmark was calculated.",
+          "Salary disclosure is below 30%; selection bias may be substantial."
+        ]
+      }
+    ],
+    "skill_insights": [
+      {
+        "insight_id": "insight:exact_match.skills.002",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "advanced analytics was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.skills.002",
+        "posting_ids": [
+          "adzuna:in:6002220974"
+        ],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Observed mentions do not necessarily establish mandatory hiring requirements."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.skills.003",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "Automation was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.skills.003",
+        "posting_ids": [
+          "adzuna:in:6000805227"
+        ],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Observed mentions do not necessarily establish mandatory hiring requirements."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.skills.004",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "business intelligence was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.skills.004",
+        "posting_ids": [
+          "adzuna:in:6002220974"
+        ],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Observed mentions do not necessarily establish mandatory hiring requirements."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.skills.005",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "cloud-based data platforms was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.skills.005",
+        "posting_ids": [
+          "adzuna:in:6000805227"
+        ],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Observed mentions do not necessarily establish mandatory hiring requirements."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.skills.020",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "Python was observed in 1 of 6 successfully assessed postings in the exact-match sample (16.67%); 0 were classified as required and 0 as preferred.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 6,
+        "evidence_id": "exact_match.skills.020",
+        "posting_ids": [
+          "adzuna:in:6000805227"
+        ],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Observed mentions do not necessarily establish mandatory hiring requirements."
+        ]
+      }
+    ],
+    "synthesis_method": "llm_verified"
+  },
+  "recommendations": [
+    {
+      "recommendation_type": "title",
+      "recommendation": "Retain 'Data Analyst' as the primary hiring title until stronger evidence supports a change.",
+      "rationale": "The available title distribution does not justify replacing the requested hiring title.",
+      "confidence": "Low",
+      "supporting_posting_count": 6,
+      "evidence_ids": [
+        "exact_match.demand.count",
+        "exact_match.demand.title.001",
+        "exact_match.demand.title.002",
+        "exact_match.demand.title.003"
+      ],
+      "limitations": [
+        "The requested title is retained as a conservative planning decision, not a proven market optimum."
+      ]
+    },
+    {
+      "recommendation_type": "compensation",
+      "recommendation": "Do not establish a numerical salary band from this sample. Obtain additional employer-disclosed compensation data.",
+      "rationale": "A defensible salary benchmark is unavailable for the exact-match sample; 0 usable salary observations were retained.",
+      "confidence": "Low",
+      "supporting_posting_count": 0,
+      "evidence_ids": [
+        "exact_match.compensation.disclosure",
+        "exact_match.compensation.unavailable"
+      ],
+      "limitations": [
+        "Only provider-marked non-predicted salaries are treated as disclosed.",
+        "Provider salary provenance is not independently verified against employer advertisements.",
+        "Adzuna salary periods and currencies may have been inferred during normalization.",
+        "No currency conversion was performed.",
+        "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+        "No usable disclosed salaries; no compensation benchmark was calculated.",
+        "Salary disclosure is below 30%; selection bias may be substantial."
+      ]
+    },
+    {
+      "recommendation_type": "skills",
+      "recommendation": "Evaluate the following observed competencies with the hiring manager: advanced analytics, Automation, business intelligence, cloud-based data platforms, Python. Use them as candidate screening topics only after confirming their relevance to the role.",
+      "rationale": "These competencies were observed in verified posting text and selected from the exact-match evidence catalog.",
+      "confidence": "Low",
+      "supporting_posting_count": 2,
+      "evidence_ids": [
+        "exact_match.skills.002",
+        "exact_match.skills.003",
+        "exact_match.skills.004",
+        "exact_match.skills.005",
+        "exact_match.skills.020"
+      ],
+      "limitations": [
+        "Observed mentions are not automatically mandatory qualifications.",
+        "Supporting posting count is the union of referenced posting IDs, not the sum of individual skill frequencies."
+      ]
+    }
+  ],
+  "hiring_outlook": {
+    "classification": "Competitive",
+    "reason": "Available posting evidence is insufficient to establish a favourable or hard-to-fill market.",
+    "confidence": "Low",
+    "supporting_posting_count": 6,
+    "methodology": "Posting-based hiring heuristic; candidate supply is not measured."
+  },
+  "run_notes": {
+    "thread_id": "17897213-a3b3-4c21-bee9-c1fcb4aaec65",
+    "original_request": "Data Analyst in Bangalore",
+    "clarifications": [],
+    "assumptions": [
+      "Bangalore is inferred to be in India (country_code \"in\")."
+    ],
+    "warnings": [
+      "Additional unique postings were discarded because the retention limit was reached.",
+      "Preferred target of 15 relevant postings was not reached. Confirmed exact matches: 6.",
+      "3 completed assessments remained semantically uncertain and were excluded from the confirmed exact-match sample."
+    ],
+    "raw_postings_received": 50,
+    "retained_postings": 20,
+    "relevant_postings": 6,
+    "occupational_postings": 6,
+    "completed_assessments": 20,
+    "failed_assessments": 0,
+    "pending_assessments": 0,
+    "broadening_attempts": 0,
+    "lookback_days": 30,
+    "coverage": "sufficient"
+  },
+  "limitations": [
+    "All metrics describe retrieved and confirmed postings, not the entire market.",
+    "Exact-match analytics are authoritative for the specified hiring requirements.",
+    "Occupational analytics provide separate broader role-market context.",
+    "Job advertisements measure observed hiring demand, not candidate supply.",
+    "Exact-match sample contains fewer than ten postings.",
+    "Additional unique postings were discarded because the retention limit was reached.",
+    "Preferred target of 15 relevant postings was not reached. Confirmed exact matches: 6.",
+    "3 completed assessments remained semantically uncertain and were excluded from the confirmed exact-match sample.",
+    "Skill frequencies describe observed postings, not the entire labor market.",
+    "Requirement levels are model-assisted interpretations.",
+    "Unmentioned skills are not necessarily unnecessary.",
+    "Very small assessed sample; skill rankings may not be representative.",
+    "Verified skill evidence was available in 4/6 successfully assessed occupational postings (66.67%).",
+    "Provider descriptions may be truncated; unobserved qualifications must not be inferred.",
+    "Skill extraction prioritizes up to 12 competencies per posting and is not an exhaustive inventory.",
+    "Skill evidence validation combines source matching with heuristic competency and requirement checks; semantic accuracy is not guaranteed.",
+    "Skill frequencies use successfully assessed postings as their denominator.",
+    "Confidence thresholds are heuristic and have not been statistically calibrated.",
+    "Hiring outlook is based on observed job postings; candidate supply and time-to-fill are unavailable."
+  ]
+}

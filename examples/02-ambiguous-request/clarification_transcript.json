@@ -1,0 +1,35 @@
+{
+  "original_request": "I need to hire an engineer in London.",
+  "clarification_required": true,
+  "resolved_scope": {
+    "role": "software engineer",
+    "location": "London, United Kingdom",
+    "country_code": "gb",
+    "lookback_days": 30
+  },
+  "transcript_source": "hiring_brief.json run_notes.clarifications (verbatim extraction)",
+  "rounds": 3,
+  "individual_questions": 3,
+  "entries": [
+    {
+      "round_position": 1,
+      "question": "Which engineering discipline are you looking to hire for (e.g., civil, mechanical, software, etc.)?",
+      "answer": "software"
+    },
+    {
+      "round_position": 2,
+      "question": "Which country is the requested location in?",
+      "answer": "United Kingdom"
+    },
+    {
+      "round_position": 3,
+      "question": "Which London are you referring to? Please specify the country.",
+      "answer": "United Kingdom"
+    }
+  ],
+  "recorded_assumptions": [
+    "Discipline clarified as software, resulting in role \"software engineer\".",
+    "Country identified as United Kingdom, ISO code \"gb\".",
+    "Location specified as London, United Kingdom."
+  ]
+}

@@ -281,7 +281,10 @@ TalentScout/
 ├── tests/                  # Unit and integration suites (807 tests)
 ├── scripts/                # Diagnostics, benchmarks, candidate-model evaluation
 ├── docs/                   # Architecture, usage, recovery, profiles, evidence
-└── examples/               # Curated verified research outputs (Phase 7B)
+└── examples/               # Genuine verified sample research outputs
+    ├── 01-clear-request/   # "Data Analyst in Bangalore" — no clarification needed
+    ├── 02-ambiguous-request/ # HITL clarification exercised (3 rounds, 3 questions)
+    └── benchmark/          # Supplementary frozen-dataset benchmark summary
 ```
 
 ## Testing and validation
@@ -354,4 +357,4 @@ artifacts may predate subsequent fixes. The full list:
 - [Recovery](docs/recovery.md) — what is recoverable, fingerprints, budgets
 - [Benchmarks and live validation](docs/benchmarks.md) — measured evidence
 - [Assessment coverage map](docs/assessment_coverage.md) — capability vs. proof
-- [Examples](examples/README.md) — curated verified outputs (Phase 7B)
+- [Examples](examples/README.md) — two genuine verified research outputs: a clear request and an ambiguous request with native clarification, plus supplementary benchmark evidence

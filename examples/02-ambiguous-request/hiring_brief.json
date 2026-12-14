@@ -1,0 +1,337 @@
+{
+  "schema_version": "4.0",
+  "role": "software engineer",
+  "location": "London",
+  "country_code": "gb",
+  "generated_at": "2026-12-14T09:29:43.055786Z",
+  "narrative": {
+    "executive_summary": [
+      "The exact-match sample contains 5 confirmed job postings.",
+      "One usable salary observation in the exact-match sample reports an annual advertised salary midpoint of GBP 83,000.00. This is a single observed advertisement, not a reliable market salary range.",
+      "No verified skill mentions were available from 5 successfully assessed postings in the exact-match sample."
+    ],
+    "summary_evidence_ids": [
+      "exact_match.demand.count",
+      "exact_match.compensation.benchmark",
+      "exact_match.skills.unavailable"
+    ],
+    "demand_insights": [
+      {
+        "insight_id": "insight:exact_match.demand.count",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "The exact-match sample contains 5 confirmed job postings.",
+        "confidence": "Low",
+        "supporting_posting_count": 5,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.count",
+        "posting_ids": [
+          "adzuna:gb:6002359355",
+          "adzuna:gb:6002803557",
+          "adzuna:gb:6003090777",
+          "adzuna:gb:6003090793",
+          "adzuna:gb:6003090824"
+        ],
+        "limitations": [
+          "Observed postings represent the retrieved sample, not total market vacancies.",
+          "Employer frequency does not measure market-wide employer share.",
+          "Publication dates do not establish whether a vacancy has since been filled.",
+          "Very small sample; demand patterns may not be representative.",
+          "At least half of the observed cohort comes from one employer."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.employers",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "The exact-match sample contains 3 identified employers, with employer information available for 5 of 5 postings.",
+        "confidence": "Low",
+        "supporting_posting_count": 5,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.employers",
+        "posting_ids": [
+          "adzuna:gb:6002359355",
+          "adzuna:gb:6002803557",
+          "adzuna:gb:6003090777",
+          "adzuna:gb:6003090793",
+          "adzuna:gb:6003090824"
+        ],
+        "limitations": [
+          "Observed postings represent the retrieved sample, not total market vacancies.",
+          "Employer frequency does not measure market-wide employer share.",
+          "Publication dates do not establish whether a vacancy has since been filled.",
+          "Very small sample; demand patterns may not be representative.",
+          "At least half of the observed cohort comes from one employer."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.recent7",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "5 of 5 postings in the exact-match sample were dated within the last seven days; 5 postings had usable dates.",
+        "confidence": "Low",
+        "supporting_posting_count": 5,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.recent7",
+        "posting_ids": [
+          "adzuna:gb:6002359355",
+          "adzuna:gb:6002803557",
+          "adzuna:gb:6003090777",
+          "adzuna:gb:6003090793",
+          "adzuna:gb:6003090824"
+        ],
+        "limitations": []
+      },
+      {
+        "insight_id": "insight:exact_match.demand.employer.001",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "Capital One UK accounts for 3 of 5 postings in the exact-match sample (60.00%).",
+        "confidence": "Low",
+        "supporting_posting_count": 3,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.employer.001",
+        "posting_ids": [
+          "adzuna:gb:6003090777",
+          "adzuna:gb:6003090793",
+          "adzuna:gb:6003090824"
+        ],
+        "limitations": [
+          "Observed employer concentration is not a measure of total market share."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.demand.title.001",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "The title 'Lead Software Development Engineer' occurs in 1 of 5 postings in the exact-match sample (20.00%).",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.title.001",
+        "posting_ids": [
+          "adzuna:gb:6003090793"
+        ],
+        "limitations": []
+      },
+      {
+        "insight_id": "insight:exact_match.demand.title.002",
+        "category": "demand",
+        "cohort": "exact_match",
+        "statement": "The title 'Senior Backend Engineer' occurs in 1 of 5 postings in the exact-match sample (20.00%).",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 5,
+        "evidence_id": "exact_match.demand.title.002",
+        "posting_ids": [
+          "adzuna:gb:6002803557"
+        ],
+        "limitations": []
+      }
+    ],
+    "compensation_insights": [
+      {
+        "insight_id": "insight:exact_match.compensation.disclosure",
+        "category": "compensation",
+        "cohort": "exact_match",
+        "statement": "Salary information marked as non-predicted by the data provider was available in 1 of 5 postings in the exact-match sample (20.00%); provider-reported employer provenance is not independently verified.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 5,
+        "evidence_id": "exact_match.compensation.disclosure",
+        "posting_ids": [
+          "adzuna:gb:6002803557"
+        ],
+        "limitations": [
+          "Only provider-marked non-predicted salaries are treated as disclosed.",
+          "Provider salary provenance is not independently verified against employer advertisements.",
+          "Adzuna salary periods and currencies may have been inferred during normalization.",
+          "No currency conversion was performed.",
+          "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+          "4 predicted salaries were excluded from compensation statistics.",
+          "Very small compensation sample; do not interpret the distribution as a reliable market-wide benchmark.",
+          "Salary disclosure is below 30%; selection bias may be substantial."
+        ]
+      },
+      {
+        "insight_id": "insight:exact_match.compensation.benchmark",
+        "category": "compensation",
+        "cohort": "exact_match",
+        "statement": "One usable salary observation in the exact-match sample reports an annual advertised salary midpoint of GBP 83,000.00. This is a single observed advertisement, not a reliable market salary range.",
+        "confidence": "Low",
+        "supporting_posting_count": 1,
+        "denominator": 5,
+        "evidence_id": "exact_match.compensation.benchmark",
+        "posting_ids": [
+          "adzuna:gb:6002803557"
+        ],
+        "limitations": [
+          "Statistics use one annualized salary midpoint per eligible posting.",
+          "The middle 50% range describes observed salary midpoints, not guaranteed offers.",
+          "Fewer than five usable salaries; benchmark reliability is very limited.",
+          "Only provider-marked non-predicted salaries are treated as disclosed.",
+          "Provider salary provenance is not independently verified against employer advertisements.",
+          "Adzuna salary periods and currencies may have been inferred during normalization.",
+          "No currency conversion was performed.",
+          "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+          "4 predicted salaries were excluded from compensation statistics.",
+          "Very small compensation sample; do not interpret the distribution as a reliable market-wide benchmark.",
+          "Salary disclosure is below 30%; selection bias may be substantial.",
+          "Identical quartile values from a single observation are mathematically valid descriptive statistics, not a reliable market salary range.",
+          "Additional compensation evidence is required before publishing a salary band."
+        ]
+      }
+    ],
+    "skill_insights": [
+      {
+        "insight_id": "insight:exact_match.skills.unavailable",
+        "category": "skills",
+        "cohort": "exact_match",
+        "statement": "No verified skill mentions were available from 5 successfully assessed postings in the exact-match sample.",
+        "confidence": "Low",
+        "supporting_posting_count": 0,
+        "denominator": 5,
+        "evidence_id": "exact_match.skills.unavailable",
+        "posting_ids": [],
+        "limitations": [
+          "Skill frequencies describe observed postings, not the entire labor market.",
+          "Requirement levels are model-assisted interpretations.",
+          "Unmentioned skills are not necessarily unnecessary.",
+          "Very small assessed sample; skill rankings may not be representative.",
+          "Missing mentions do not establish that a competency is unnecessary."
+        ]
+      }
+    ],
+    "synthesis_method": "llm_verified"
+  },
+  "recommendations": [
+    {
+      "recommendation_type": "title",
+      "recommendation": "Retain 'software engineer' as the primary hiring title until stronger evidence supports a change.",
+      "rationale": "The available title distribution does not justify replacing the requested hiring title.",
+      "confidence": "Low",
+      "supporting_posting_count": 5,
+      "evidence_ids": [
+        "exact_match.demand.count",
+        "exact_match.demand.title.001",
+        "exact_match.demand.title.002",
+        "exact_match.demand.title.003"
+      ],
+      "limitations": [
+        "The requested title is retained as a conservative planning decision, not a proven market optimum."
+      ]
+    },
+    {
+      "recommendation_type": "compensation",
+      "recommendation": "Treat the single observed annual salary midpoint of GBP 83,000.00 as one data point only. Do not present it as a market salary range. Collect additional compensation evidence before setting a hiring budget.",
+      "rationale": "One usable salary observation in the exact-match sample reports an annual advertised salary midpoint of GBP 83,000.00. This is a single observed advertisement, not a reliable market salary range.",
+      "confidence": "Low",
+      "supporting_posting_count": 1,
+      "evidence_ids": [
+        "exact_match.compensation.disclosure",
+        "exact_match.compensation.benchmark"
+      ],
+      "limitations": [
+        "Statistics use one annualized salary midpoint per eligible posting.",
+        "The middle 50% range describes observed salary midpoints, not guaranteed offers.",
+        "Fewer than five usable salaries; benchmark reliability is very limited.",
+        "Only provider-marked non-predicted salaries are treated as disclosed.",
+        "Provider salary provenance is not independently verified against employer advertisements.",
+        "Adzuna salary periods and currencies may have been inferred during normalization.",
+        "No currency conversion was performed.",
+        "Salary values are not adjusted for tax, benefits, bonuses or equity.",
+        "4 predicted salaries were excluded from compensation statistics.",
+        "Very small compensation sample; do not interpret the distribution as a reliable market-wide benchmark.",
+        "Salary disclosure is below 30%; selection bias may be substantial.",
+        "Identical quartile values from a single observation are mathematically valid descriptive statistics, not a reliable market salary range.",
+        "Additional compensation evidence is required before publishing a salary band.",
+        "A single observation cannot describe a market range.",
+        "Advertised salary midpoints are not verified employee earnings or accepted offer amounts."
+      ]
+    },
+    {
+      "recommendation_type": "skills",
+      "recommendation": "Confirm the priority competency list with the hiring manager before establishing mandatory screening requirements.",
+      "rationale": "No sufficiently actionable competency selection was available from the evidence.",
+      "confidence": "Low",
+      "supporting_posting_count": 0,
+      "evidence_ids": [
+        "exact_match.skills.unavailable"
+      ],
+      "limitations": [
+        "Missing or weak skill evidence does not establish that a competency is unnecessary."
+      ]
+    }
+  ],
+  "hiring_outlook": {
+    "classification": "Competitive",
+    "reason": "Available posting evidence is insufficient to establish a favourable or hard-to-fill market; the classification is inconclusive.",
+    "confidence": "Low",
+    "supporting_posting_count": 5,
+    "methodology": "Posting-based hiring outlook for the employer. Decision rules use observed posting volume, exact-match alignment, employer diversity, posting recency and constraint fit. Observed postings measure hiring activity, not candidate supply.",
+    "limitations": [
+      "Job advertisements measure observed hiring activity, not candidate availability, applicant competition, actual time-to-fill or hiring difficulty.",
+      "This classification is a provisional posting-based heuristic, not a statistically validated prediction."
+    ]
+  },
+  "run_notes": {
+    "thread_id": "a7506000-ef9e-4e26-afea-f207c64b9a38",
+    "original_request": "I need to hire an engineer in London.",
+    "clarifications": [
+      {
+        "question": "Which engineering discipline are you looking to hire for (e.g., civil, mechanical, software, etc.)?",
+        "answer": "software"
+      },
+      {
+        "question": "Which country is the requested location in?",
+        "answer": "United Kingdom"
+      },
+      {
+        "question": "Which London are you referring to? Please specify the country.",
+        "answer": "United Kingdom"
+      }
+    ],
+    "assumptions": [
+      "Discipline clarified as software, resulting in role \"software engineer\".",
+      "Country identified as United Kingdom, ISO code \"gb\".",
+      "Location specified as London, United Kingdom."
+    ],
+    "warnings": [
+      "Additional unique postings were discarded because the retention limit was reached.",
+      "Preferred target of 10 relevant postings was not reached. Confirmed exact matches: 5.",
+      "1 completed assessments remained semantically uncertain and were excluded from the confirmed exact-match sample."
+    ],
+    "raw_postings_received": 50,
+    "retained_postings": 15,
+    "relevant_postings": 5,
+    "occupational_postings": 5,
+    "completed_assessments": 15,
+    "failed_assessments": 0,
+    "pending_assessments": 0,
+    "broadening_attempts": 0,
+    "lookback_days": 30,
+    "coverage": "sufficient"
+  },
+  "limitations": [
+    "All metrics describe retrieved and confirmed postings, not the entire market.",
+    "Exact-match analytics are authoritative for the specified hiring requirements.",
+    "Occupational analytics provide separate broader role-market context.",
+    "Job advertisements measure observed hiring demand, not candidate supply.",
+    "Exact-match sample contains fewer than ten postings.",
+    "Additional unique postings were discarded because the retention limit was reached.",
+    "Preferred target of 10 relevant postings was not reached. Confirmed exact matches: 5.",
+    "1 completed assessments remained semantically uncertain and were excluded from the confirmed exact-match sample.",
+    "Skill frequencies describe observed postings, not the entire labor market.",
+    "Requirement levels are model-assisted interpretations.",
+    "Unmentioned skills are not necessarily unnecessary.",
+    "Very small assessed sample; skill rankings may not be representative.",
+    "Verified skill evidence was available in 0/5 successfully assessed occupational postings (0.00%).",
+    "No verified skill mentions were available in the assessed posting text. Completed assessment coverage does not establish that the source descriptions contained sufficient skill evidence.",
+    "Provider descriptions may be truncated; unobserved qualifications must not be inferred.",
+    "Skill extraction prioritizes up to 12 competencies per posting and is not an exhaustive inventory.",
+    "Skill evidence validation combines source matching with heuristic competency and requirement checks; semantic accuracy is not guaranteed.",
+    "Skill frequencies use successfully assessed postings as their denominator.",
+    "Confidence thresholds are heuristic and have not been statistically calibrated.",
+    "Hiring outlook is based on observed job postings; candidate supply and time-to-fill are unavailable."
+  ]
+}

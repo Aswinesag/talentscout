@@ -1,0 +1,10 @@
+{
+  "original_request": "Data Analyst in Bangalore",
+  "clarification_required": false,
+  "resolved_scope": {
+    "role": "Data Analyst",
+    "location": "Bangalore",
+    "country_code": "in",
+    "lookback_days": 30
+  }
+}

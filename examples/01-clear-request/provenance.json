@@ -1,0 +1,75 @@
+{
+  "sample": "01-clear-request",
+  "source_thread_id": "17897213-a3b3-4c21-bee9-c1fcb4aaec65",
+  "run_type": "Historical live end-to-end research (Streamlit frontend)",
+  "research_timestamp": {
+    "brief_generated_at": "2026-12-13T10:28:26.166069Z",
+    "posting_retrieved_at_example": "2026-12-13T10:18:25.041582Z",
+    "note": "Posting created timestamps (e.g. 2026-12-13T12:49:03Z) are provider-supplied."
+  },
+  "original_request": "Data Analyst in Bangalore",
+  "clarification_required": false,
+  "retrieval_provenance": {
+    "provider": "Adzuna Jobs API",
+    "live": true,
+    "tool_calls": 1,
+    "raw_postings_received": 50,
+    "retained_postings": 20
+  },
+  "assessment_coverage": {
+    "completed": 20,
+    "failed": 0,
+    "pending": 0,
+    "confirmed_exact_matches": 6,
+    "semantically_uncertain_excluded": 3,
+    "occupational_postings": 6
+  },
+  "model_allocation": "not recorded (this run predates model-allocation recording in artifact manifests)",
+  "execution_status": "not recorded (this run predates execution-status propagation)",
+  "verification_status": {
+    "historical_record": "verified (schema_version 4.0; catalog, narrative, recommendations and outlook all verified)",
+    "fresh_offline_verification": {
+      "manifest_integrity": "6/6 manifest-listed file SHA-256 hashes re-verified against recorded values",
+      "production_verifier_replay": "not compatible: the current verify_hiring_brief implementation requires run-state fields and catalog statements that historical artifacts predate; replay raises EvidenceVerificationError (catalog statement drift)",
+      "status_upgraded": false
+    }
+  },
+  "synthesis_method": "llm_verified",
+  "original_artifact_identity": {
+    "location": "artifacts/briefs/17897213-a3b3-4c21-bee9-c1fcb4aaec65/",
+    "sha256": {
+      "hiring_brief.json": "ac42bfaf07069756246d90e0560e9ff892892296bad2160017c0b2e0364ae662",
+      "hiring_brief.md": "91d49371017bba2f2f0f20ad0e60a535301f1e2f24ddfa8e11d8970e7389be5a",
+      "manifest.json": "bcb563b444726b18c3b35d06782c08583f606e0f0ad8c59148ed2b0519928edd",
+      "verification_report.json": "99afee36fdd0c1d1560c7cccc0fdb43945d3120fd830a8d84248ea87fce27430",
+      "synthesis_statistics.json": "363b045863c16f89d8e7ca1f8f0f4a5ef3e9b48fc11732cfc7182156700042f7",
+      "evidence_catalog.json": "fc626115b07197576af5183fa3c137a608a411e25f79ff0b2d2ee79b55d03d40"
+    }
+  },
+  "publication": {
+    "byte_identical_copies": ["hiring_brief.json", "hiring_brief.md"],
+    "derived_files": {
+      "request.json": "curated metadata record (original request and resolved scope); not a historical artifact"
+    },
+    "redactions_or_transformations": "none applied to report files",
+    "published_file_sha256": {
+      "hiring_brief.json": "ac42bfaf07069756246d90e0560e9ff892892296bad2160017c0b2e0364ae662",
+      "hiring_brief.md": "91d49371017bba2f2f0f20ad0e60a535301f1e2f24ddfa8e11d8970e7389be5a",
+      "request.json": "c2ed0b18daa46e8f4138b348d6c99da38079140d73946d1c1d200a19282b350a"
+    }
+  },
+  "historical_compatibility_limitations": [
+    "This run predates execution-status propagation; execution status is not recorded in its manifest.",
+    "This run predates model-allocation recording; the effective model allocation is unknown.",
+    "This run predates the Streamlit skill-assessment terminal-state persistence correction; its own skill_assessments.json export is complete for this run, but the terminal-state defect affected frontend runs in this period.",
+    "The current production verifier cannot re-verify this artifact because verification internals changed after the run; the historical verification record is preserved as the authority.",
+    "Posting descriptions in the underlying retrieval artifacts were provider-truncated teasers; skill findings reflect that evidence depth."
+  ],
+  "public_data_safety": {
+    "credentials_or_secrets": "none found",
+    "private_user_information": "none found",
+    "raw_provider_datasets": "not included (briefs are derived analytical outputs)",
+    "posting_content": "only short verbatim evidence quotations from publicly visible advertisements and public Adzuna posting identifiers",
+    "redistribution_rights": "job advertisement redistribution rights are unclear; only minimal derived analytical outputs are published, not raw postings or full descriptions"
+  }
+}

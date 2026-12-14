@@ -1,0 +1,10 @@
+{
+  "original_request": "I need to hire an engineer in London.",
+  "clarification_required": true,
+  "resolved_scope": {
+    "role": "software engineer",
+    "location": "London, United Kingdom",
+    "country_code": "gb",
+    "lookback_days": 30
+  }
+}
