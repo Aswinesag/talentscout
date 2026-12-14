@@ -179,6 +179,18 @@ class ReportViewModel:
 
         return deduped
 
+    @property
+    def primary_limitations(self) -> list[str]:
+        """Most material limitations for the executive overview.
+
+        The overview shows only the leading consolidated
+        limitations; the complete technical list remains in the
+        Run Notes page, the structured JSON and the downloadable
+        Markdown report.
+        """
+
+        return self.consolidated_limitations[:6]
+
     def _cohort_posting_count(self, cohort: str) -> int | None:
         for metric in self.evidence_metrics:
             if (

@@ -354,6 +354,14 @@ def compose_executive_summary(vm) -> list[str]:
         )
 
         if outlook_sentence:
+            # A low-confidence outlook is inconclusive; it must not
+            # read as a definitive market finding.
+            if str(vm.outlook.get("confidence", "")).strip().lower() == "low":
+                outlook_sentence = (
+                    outlook_sentence.rstrip(".")
+                    + ", though the observed evidence is limited."
+                )
+
             sentences.append(outlook_sentence)
 
         else:

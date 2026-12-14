@@ -434,6 +434,7 @@ class ResearchWorker:
                 "occupational_postings",
                 "raw_postings",
                 "cohort_statistics",
+                "skill_assessments",
             }
         }
 

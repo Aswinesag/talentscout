@@ -131,20 +131,30 @@ def render_overview(vm: ReportViewModel) -> None:
     st.subheader("Executive summary")
 
     with reading_column():
-        lead_count = vm.exact_demand_count
-
-        st.markdown(
-            f'<p class="ts-lead">{presentation.posting_count_sentence(lead_count)}</p>',
-            unsafe_allow_html=True,
-        )
-
         summary = vm.executive_summary
 
         if summary:
-            for sentence in summary:
+            # The composed summary already states the confirmed-match
+            # finding in its first sentence; rendering the separate
+            # match-count lead above it duplicated that finding. The
+            # first summary sentence carries the lead styling instead.
+            lead, *rest = summary
+
+            st.markdown(
+                f'<p class="ts-lead">{presentation.naturalize_statement(lead)}</p>',
+                unsafe_allow_html=True,
+            )
+
+            for sentence in rest:
                 st.markdown(presentation.naturalize_statement(sentence))
 
         else:
+            st.markdown(
+                f'<p class="ts-lead">'
+                f"{presentation.posting_count_sentence(vm.exact_demand_count)}</p>",
+                unsafe_allow_html=True,
+            )
+
             st.info("The verified brief does not contain an executive summary.")
 
     # 5. Essential research metrics.
@@ -190,12 +200,23 @@ def render_overview(vm: ReportViewModel) -> None:
         _render_recommended_approach(vm)
 
     # 8. Supporting evidence and limitations. The primary report
-    # shows consolidated limitations; the full technical list is
-    # preserved in the structured JSON and downloadable Markdown.
+    # shows only the most material limitations; the full technical
+    # list is preserved in Run Notes, the structured JSON and the
+    # downloadable Markdown.
     if vm.limitations:
         with st.expander("Limitations recorded in the brief", expanded=False):
-            for limitation in vm.consolidated_limitations:
+            for limitation in vm.primary_limitations:
                 st.markdown(presentation.naturalize_statement(limitation))
+
+            total = len(vm.consolidated_limitations)
+
+            if total > len(vm.primary_limitations):
+                st.caption(
+                    f"Showing the {len(vm.primary_limitations)} most material of "
+                    f"{total} recorded limitations. The complete methodology "
+                    "list is available on the Run Notes page and in the "
+                    "downloadable report."
+                )
 
     employers = employer_distribution(vm)
 
