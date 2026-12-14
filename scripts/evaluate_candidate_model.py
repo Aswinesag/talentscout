@@ -41,6 +41,13 @@ real Groq inference with the existing rate-limit safeguards. A
 provider cooldown exceeding the configured waiting allowance stops
 the evaluation immediately.
 
+Process exit codes:
+
+- ``0``: acceptance ``PASSED`` or ``PASSED_WITH_RECOVERY``.
+- ``1``: acceptance ``FAILED`` or ``LIMITED``.
+- ``2``: a genuine provider stopping condition (cooldown beyond
+  the waiting allowance) halted the evaluation.
+
 Results are written to an isolated evaluation directory
 (``artifacts/evaluation/<model>/<stage>/``) so candidate results can
 never be confused with production GPT-OSS artifacts. Historical
@@ -120,6 +127,7 @@ from talent_scout.schemas.relevance import (  # noqa: E402
     PostingAssessmentBatch,
 )
 from talent_scout.schemas.search import SearchPlan  # noqa: E402
+from talent_scout.schemas.skills import SkillExtractionBatch  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -191,8 +199,12 @@ class RecordingLLM:
                 recorder.attempts.append(
                     {
                         "schema": schema_name,
-                        "outcome": "success",
-                        "error_type": None,
+                        "outcome": "success"
+                        if not _is_parsing_error(result)
+                        else "failed",
+                        "error_type": None
+                        if not _is_parsing_error(result)
+                        else "StructuredParsingError",
                     },
                 )
                 recorder.invocations.append(
@@ -208,6 +220,10 @@ class RecordingLLM:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+def _is_parsing_error(result) -> bool:
+    return isinstance(result, dict) and bool(result.get("parsing_error"))
 
 
 def load_reference_verdicts(thread_id: str) -> dict[str, str]:
@@ -344,6 +360,17 @@ def summarize_invocations(
             raw = result.get("raw")
             parsed = result.get("parsed")
 
+            # Usage reported by a failed structured attempt is real
+            # provider consumption: capture it before skipping the
+            # invocation so totals reconcile with provider telemetry.
+            usage = getattr(raw, "usage_metadata", None)
+
+            if usage:
+                usage_reported += 1
+                input_tokens += usage.get("input_tokens", 0) or 0
+                output_tokens += usage.get("output_tokens", 0) or 0
+                total_tokens += usage.get("total_tokens", 0) or 0
+
             if result.get("parsing_error"):
                 continue
         else:
@@ -365,10 +392,17 @@ def summarize_invocations(
 
         if isinstance(parsed, PostingAssessmentBatch):
             returned_ids = [assessment.posting_id for assessment in parsed.assessments]
-        else:
+        elif isinstance(parsed, SkillExtractionBatch):
             returned_ids = [extraction.posting_id for extraction in parsed.extractions]
+        else:
+            # Non-batch structured responses (for example synthesis
+            # selections) have no posting identity to reconcile.
+            returned_ids = None
 
-        if not returned_ids:
+        if returned_ids is None:
+            pass
+
+        elif not returned_ids:
             # Schema-valid response with no records: a semantic
             # failure that production validation rejects. Distinct
             # from an identity mismatch (wrong or missing IDs on a
@@ -395,13 +429,17 @@ def summarize_invocations(
                 }
             )
 
-        usage = getattr(raw, "usage_metadata", None)
+        # For dict results (include_raw), usage was already captured
+        # before the parsing-error skip above; capture it here only
+        # for plain results returned by minimal test doubles.
+        if not isinstance(result, dict):
+            usage = getattr(raw, "usage_metadata", None)
 
-        if usage:
-            usage_reported += 1
-            input_tokens += usage.get("input_tokens", 0) or 0
-            output_tokens += usage.get("output_tokens", 0) or 0
-            total_tokens += usage.get("total_tokens", 0) or 0
+            if usage:
+                usage_reported += 1
+                input_tokens += usage.get("input_tokens", 0) or 0
+                output_tokens += usage.get("output_tokens", 0) or 0
+                total_tokens += usage.get("total_tokens", 0) or 0
 
         metadata = getattr(raw, "response_metadata", None)
 
@@ -513,7 +551,17 @@ def build_accounting(candidate, planned_batches: int | None = None) -> dict:
         attempt for entry in candidates for attempt in getattr(entry, "attempts", [])
     ]
 
-    successful = sum(len(getattr(entry, "invocations", [])) for entry in candidates)
+    # A schema-valid HTTP response that failed structured parsing is
+    # a failed provider request, not a successful response.
+    successful = sum(
+        len(getattr(entry, "invocations", []))
+        - sum(
+            1
+            for invocation in getattr(entry, "invocations", [])
+            if _is_parsing_error(invocation.get("result"))
+        )
+        for entry in candidates
+    )
 
     failed = [attempt for attempt in attempts if attempt["outcome"] == "failed"]
 
@@ -660,6 +708,13 @@ def acceptance_verdict(stage: str, metrics: dict) -> tuple[str, list[str]]:
     """Apply the stage acceptance criteria to measured metrics."""
 
     failures = []
+
+    if metrics.get("failure"):
+        failures.append(
+            f"The evaluation ended with an unhandled failure: {metrics['failure']}",
+        )
+
+        return "FAILED", failures
 
     decisions = metrics["relevance"]
 
@@ -864,6 +919,9 @@ def refresh_inference_metrics(
     if len(unique) > 1:
         per_model["skills"] = build_accounting(unique[1])
 
+    if len(unique) > 2:
+        per_model["synthesis"] = build_accounting(unique[2])
+
     metrics["per_model_accounting"] = per_model
 
 
@@ -878,6 +936,7 @@ def run_optional_stages(
     controller: InferenceController,
     skill_candidate=None,
     skill_controller: InferenceController | None = None,
+    synthesis_controller: InferenceController | None = None,
 ):
     """Run skill extraction and benchmark analytics when relevant.
 
@@ -899,6 +958,8 @@ def run_optional_stages(
         skill_controller = controller
 
     skill_assessments = []
+
+    synthesis_recorder = None
 
     if stage in {"quality", "benchmark"}:
         confirmed = [
@@ -938,7 +999,7 @@ def run_optional_stages(
         )
 
     if stage == "benchmark":
-        run_benchmark_analytics(
+        synthesis_recorder = run_benchmark_analytics(
             metrics,
             workload,
             decisions,
@@ -946,9 +1007,13 @@ def run_optional_stages(
             candidate_settings,
             controller,
             Path(metrics["output_dir"]),
+            skill_controller=skill_controller,
+            synthesis_controller=synthesis_controller,
+            candidates=[candidate, skill_candidate],
+            postings_by_id=postings_by_id,
         )
 
-    return skill_assessments
+    return skill_assessments, synthesis_recorder
 
 
 def run_stage(
@@ -1003,6 +1068,7 @@ def run_stage(
     skill_candidate = None
     skill_controller = None
     synthesis_controller = None
+    synthesis_recorder = None
 
     metrics = {
         "schema_version": 1,
@@ -1225,7 +1291,7 @@ def run_stage(
         skill_assessments = []
 
         if not unresolved:
-            skill_assessments = run_optional_stages(
+            skill_assessments, synthesis_recorder = run_optional_stages(
                 stage,
                 metrics,
                 workload,
@@ -1236,11 +1302,12 @@ def run_stage(
                 controller,
                 skill_candidate=skill_candidate,
                 skill_controller=skill_controller,
+                synthesis_controller=synthesis_controller,
             )
 
             refresh_inference_metrics(
                 metrics,
-                [candidate, skill_candidate],
+                [candidate, skill_candidate, synthesis_recorder],
                 [controller, skill_controller, synthesis_controller],
                 postings_by_id,
                 planned_batches=plan_summary["batch_count"],
@@ -1258,7 +1325,7 @@ def run_stage(
         if "candidate" in locals():
             refresh_inference_metrics(
                 metrics,
-                [candidate, skill_candidate],
+                [candidate, skill_candidate, synthesis_recorder],
                 [controller, skill_controller, synthesis_controller],
                 postings_by_id,
             )
@@ -1276,7 +1343,7 @@ def run_stage(
         if "candidate" in locals():
             refresh_inference_metrics(
                 metrics,
-                [candidate, skill_candidate],
+                [candidate, skill_candidate, synthesis_recorder],
                 [controller, skill_controller, synthesis_controller],
                 postings_by_id,
             )
@@ -1311,6 +1378,21 @@ def run_stage(
         persist_stage_artifacts(output_dir, decisions, skill_assessments)
 
     print_summary(metrics, verdict, failures)
+
+    return acceptance_exit_code(metrics, verdict, stopped_exit_code)
+
+
+def acceptance_exit_code(
+    metrics: dict,
+    verdict: str,
+    stopped_exit_code: int | None,
+) -> int:
+    """Map the acceptance outcome to the documented process exit code.
+
+    ``PASSED`` and ``PASSED_WITH_RECOVERY`` exit ``0``;
+    ``FAILED`` and ``LIMITED`` exit ``1``; a genuine provider
+    stopping condition exits ``2``.
+    """
 
     if metrics.get("stopped_reason"):
         return stopped_exit_code if stopped_exit_code is not None else 2
@@ -1392,6 +1474,8 @@ def run_benchmark_analytics(
     output_dir: Path,
     skill_controller: InferenceController | None = None,
     synthesis_controller: InferenceController | None = None,
+    candidates=None,
+    postings_by_id: dict | None = None,
 ) -> None:
     """Deterministic analytics plus verified brief for the benchmark.
 
@@ -1399,6 +1483,8 @@ def run_benchmark_analytics(
     profiles use a model-scoped controller); ``synthesis_controller``
     scopes brief-synthesis admission and accounting to the resolved
     synthesis model. Both default to the legacy shared controller.
+    ``candidates`` and ``postings_by_id`` allow the final combined
+    metrics refresh to include the recorded synthesis invocation.
     """
 
     if skill_controller is None:
@@ -1463,15 +1549,18 @@ def run_benchmark_analytics(
 
     # The synthesis model is honored whenever explicitly configured;
     # legacy single-candidate runs keep the production orchestration
-    # factory path unchanged.
+    # factory path unchanged. The synthesis invocation is recorded so
+    # its actual token usage enters the combined evaluation metrics.
     explicit_synthesis = (
         getattr(candidate_settings, "synthesis_model", "") or ""
     ).strip()
 
     if explicit_synthesis:
-        orchestration_llm = create_synthesis_llm(candidate_settings)
+        orchestration_llm = RecordingLLM(
+            create_synthesis_llm(candidate_settings),
+        )
     else:
-        orchestration_llm = create_llm(get_settings())
+        orchestration_llm = RecordingLLM(create_llm(get_settings()))
 
     brief_result = generate_hiring_brief(
         state,
@@ -1479,6 +1568,32 @@ def run_benchmark_analytics(
         llm=orchestration_llm,
         controller=synthesis_controller,
     )
+
+    # Persist the synthesis stage telemetry under the resolved
+    # synthesis-model controller so brief-synthesis usage is
+    # auditable alongside relevance and skills.
+    synthesis_statistics = dict(
+        synthesis_controller.stage_statistics(InferenceTask.SYNTHESIS),
+    )
+
+    metrics["synthesis_inference_statistics"] = synthesis_statistics
+
+    benchmark.atomic_write_json(
+        output_dir / "synthesis_inference_statistics.json",
+        synthesis_statistics,
+    )
+
+    if candidates is not None and postings_by_id is not None:
+        # Final combined refresh: include the recorded synthesis
+        # invocation so reported tokens, responses and HTTP attempts
+        # reconcile with provider telemetry across all three stages.
+        refresh_inference_metrics(
+            metrics,
+            [*candidates, orchestration_llm],
+            [controller, skill_controller, synthesis_controller],
+            postings_by_id,
+            planned_batches=metrics["batch_plan"]["batch_count"],
+        )
 
     metrics["brief_verification"] = brief_result.get(
         "brief_verification",
@@ -1500,6 +1615,10 @@ def run_benchmark_analytics(
         output_dir / "market_intelligence.json",
         intelligence.model_dump(mode="json"),
     )
+
+    # The recorded synthesis candidate is returned so every later
+    # metrics refresh keeps synthesis usage in the combined totals.
+    return orchestration_llm
 
 
 def persist_stage_artifacts(

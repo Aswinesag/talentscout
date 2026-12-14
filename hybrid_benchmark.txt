@@ -1,0 +1,64 @@
+INFO:talent_scout.processing.relevance:Deterministic prefilter rejected 0/20 postings
+INFO:talent_scout.processing.relevance:Relevance batching planned | batches=7 | sizes=[3, 3, 3, 3, 3, 3, 2] | oversized=0
+INFO:talent_scout.processing.relevance:Relevance batch 1/7 | size=3 | estimated_tokens=4127 | calls=0/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4130
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4130 | actual=1738 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 2/7 | size=3 | estimated_tokens=4112 | calls=1/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4115
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4115 | actual=1743 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 3/7 | size=3 | estimated_tokens=4120 | calls=2/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4122
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4122 | actual=1227 | mode=conservative
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4122
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4122 | actual=1715 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 4/7 | size=3 | estimated_tokens=4127 | calls=4/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4129
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4129 | actual=1676 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 5/7 | size=3 | estimated_tokens=4159 | calls=5/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4161
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4161 | actual=1781 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 6/7 | size=3 | estimated_tokens=4145 | calls=6/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=4147
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=4147 | actual=1672 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance batch 7/7 | size=2 | estimated_tokens=3406 | calls=7/20
+INFO:talent_scout.processing.inference_controller:Inference admission | task=relevance | estimated tokens=3408
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=3408 | actual=1398 | mode=conservative
+INFO:talent_scout.processing.relevance:Relevance execution complete | completed=20 | failed=0 | pending=0
+INFO:talent_scout.analytics.skill_extraction:Skill batching planned | batches=2 | sizes=[2, 2] | oversized=0
+INFO:talent_scout.analytics.skill_extraction:Skill batch 1/2 | postings=2 | estimated_tokens=3399 | remaining calls=12
+INFO:talent_scout.processing.inference_controller:Inference admission | task=skills | estimated tokens=3401
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=3401 | actual=2432 | mode=conservative
+INFO:talent_scout.analytics.skill_extraction:Skill batch 2/2 | postings=2 | estimated_tokens=3406 | remaining calls=11
+INFO:talent_scout.processing.inference_controller:Inference admission | task=skills | estimated tokens=3409
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=3409 | actual=3208 | mode=conservative
+INFO:talent_scout.processing.inference_controller:Inference admission | task=synthesis | estimated tokens=2792
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:talent_scout.processing.inference_controller:Inference usage | reserved=2792 | actual=1513 | mode=conservative
+
+Evaluation summary:
+  model           : qwen/qwen3.8-27b
+  skill model     : openai/gpt-oss-20b
+  synthesis model : openai/gpt-oss-120b
+  stage           : benchmark
+  postings        : 20
+  relevance       : 20 completed, 0 failed, 0 pending
+  classifications : {'relevant': 4, 'irrelevant': 14, 'uncertain': 2}
+  disagreements   : 12 vs frozen reference (recorded for manual review)
+  evidence        : 66 accepted, 2 rejected
+  tokens          : 17363 total (9 responses reported)
+  rate-limit events: 0
+  provider calls  : 10 succeeded, 0 failed of 10 attempts (7 planned batches)
+
+ACCEPTANCE: PASSED
+
+Evaluation artifacts written to: artifacts\evaluation\qwen_qwen3.8-27b+skill-openai_gpt-oss-20b+synthesis-openai_gpt-oss-120b\benchmark\e3dbd28b-036c-4e41-95ed-9d1ed64ffc99_20261214T081418

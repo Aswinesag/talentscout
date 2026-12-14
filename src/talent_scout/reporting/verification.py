@@ -37,22 +37,63 @@ def _bounded(value) -> str:
     return repr(text)
 
 
+def outlook_differences(
+    actual: BriefOutlook,
+    expected: BriefOutlook,
+) -> list[str]:
+    """Canonical field-level differences between two brief outlooks.
+
+    This is the verification contract: the outlook is compared
+    through its canonical JSON representation, exactly the
+    representation the diagnostic reports. Pydantic model equality
+    short-circuits on class identity and instance state, so model
+    inequality alone is not evidence of a semantic difference; a
+    genuine outlook inconsistency always changes canonical field
+    values, and every such change is reported here.
+    """
+
+    actual_values = actual.model_dump(mode="json")
+
+    expected_values = expected.model_dump(mode="json")
+
+    return [
+        f"{field}: expected {_bounded(expected_values[field])}, "
+        f"actual {_bounded(actual_values.get(field))}"
+        for field in expected_values
+        if actual_values.get(field) != expected_values[field]
+    ]
+
+
 def describe_outlook_mismatch(
     actual: BriefOutlook,
     expected: BriefOutlook,
 ) -> str:
     """Sanitized field-level diagnostic for an outlook mismatch."""
 
-    actual_values = actual.model_dump()
+    differences = outlook_differences(actual, expected)
 
-    expected_values = expected.model_dump()
+    if not differences and actual != expected:
+        # Canonical fields are identical but the instances are not
+        # equal. Pydantic model equality short-circuits on class
+        # identity and instance state before comparing field
+        # values; name those representational divergences
+        # explicitly instead of reporting nothing.
+        if type(actual) is not type(expected):
+            differences.append(
+                f"__class__: expected {type(expected).__name__}, "
+                f"actual {type(actual).__name__}"
+            )
 
-    differences = [
-        f"{field}: expected {_bounded(expected_values[field])}, "
-        f"actual {_bounded(actual_values.get(field))}"
-        for field in expected_values
-        if actual_values.get(field) != expected_values[field]
-    ]
+        for field, expected_raw in vars(expected).items():
+            actual_raw = vars(actual).get(field)
+
+            if actual_raw != expected_raw or type(actual_raw) is not type(expected_raw):
+                differences.append(
+                    f"{field}: expected {_bounded(expected_raw)} "
+                    f"({type(expected_raw).__name__}), "
+                    f"actual {_bounded(actual_raw)} "
+                    f"({type(actual_raw).__name__})"
+                )
 
     if not differences:
         return "No field-level difference was isolated."
@@ -101,13 +142,15 @@ def verify_hiring_brief(
 
     expected_outlook = outlook_to_brief(intelligence.outlook)
 
-    if brief.hiring_outlook != expected_outlook:
+    outlook_mismatch = outlook_differences(
+        brief.hiring_outlook,
+        expected_outlook,
+    )
+
+    if outlook_mismatch:
         raise EvidenceVerificationError(
             "Hiring outlook differs from trusted analytics. "
-            + describe_outlook_mismatch(
-                brief.hiring_outlook,
-                expected_outlook,
-            )
+            + "; ".join(outlook_mismatch[:_MISMATCH_FIELDS_LIMIT])
         )
 
     expected_notes = build_run_notes(

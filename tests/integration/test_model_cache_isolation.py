@@ -44,10 +44,15 @@ THREAD_ID = "9a1b2c3d-4e5f-4a6b-8c7d-1e2f3a4b5c6d"
 
 
 def make_settings(tmp_path: Path, **updates) -> Settings:
+    # Optional model fields are explicitly empty so the fingerprint
+    # behavior under test cannot be overridden by the developer's
+    # local .env values.
     return Settings(
         groq_api_key="test-key",
         groq_model="openai/gpt-oss-120b",
         relevance_model="openai/gpt-oss-20b",
+        skill_model="",
+        synthesis_model="",
     ).model_copy(
         update={
             "checkpoint_root": str(tmp_path / "checkpoints"),

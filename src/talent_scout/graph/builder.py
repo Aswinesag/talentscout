@@ -327,9 +327,10 @@ def build_graph(
 
     # Task-specific analytical models. Explicit injection wins.
     # Legacy behavior is preserved exactly: when no task-specific
-    # model is configured, skill extraction and report synthesis
-    # reuse the relevance model instance. A configured SKILL_MODEL
-    # or SYNTHESIS_MODEL constructs an independent task model.
+    # model is configured, skill extraction reuses the relevance
+    # model instance and report synthesis reuses the orchestration
+    # model instance. A configured SKILL_MODEL or SYNTHESIS_MODEL
+    # constructs an independent task model.
     if skill_llm is None:
         if settings.skill_model.strip():
             skill_llm = create_skill_llm(settings)
@@ -342,7 +343,7 @@ def build_graph(
             synthesis_llm = create_synthesis_llm(settings)
 
         else:
-            synthesis_llm = relevance_llm
+            synthesis_llm = llm
 
     # -------------------------------------------------
     # 7. Phase 2 node wrappers

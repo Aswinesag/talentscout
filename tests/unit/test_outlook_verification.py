@@ -365,3 +365,113 @@ def test_unmodified_verified_brief_has_no_outlook_mismatch(
     verification = verify_hiring_brief(brief, catalog, intelligence, state)
 
     assert verification["outlook_verified"] is True
+
+
+# ----------------------------------------------------------------------
+# Canonical-representation comparison (live recurrence regression)
+# ----------------------------------------------------------------------
+#
+# A live execution failed verification with "Hiring outlook differs
+# from trusted analytics. No field-level difference was isolated."
+# Pydantic model equality short-circuits on class identity and
+# instance state, so two outlooks with identical canonical fields
+# can compare unequal while every field value is equal. Verification
+# therefore compares the canonical JSON representation (the same
+# contract the evidence catalog already uses), and the diagnostic
+# names raw values and types when instances diverge representationally.
+
+
+def _subclass_outlook(outlook):
+    """Rebuild an outlook under a distinct class object.
+
+    Reproduces the live condition: identical canonical field
+    values, a different model class identity, and therefore a
+    pydantic model inequality invisible to field dumps.
+    """
+
+    subclass = type(
+        "ReinstantiatedBriefOutlook",
+        (type(outlook),),
+        {},
+    )
+
+    return subclass.model_validate(outlook.model_dump(mode="json"))
+
+
+def test_representationally_divergent_outlook_passes_verification(
+    make_analytics_posting,
+    analytics_reference_time,
+):
+    result, catalog, intelligence, state = _verified_result(
+        make_analytics_posting,
+        analytics_reference_time,
+    )
+
+    payload = json_roundtrip(result["hiring_brief"])
+
+    brief = HiringBrief.model_validate(payload)
+
+    # model_copy bypasses field validation, so the distinct class
+    # object survives the update exactly as an in-process
+    # representational divergence would.
+    brief = brief.model_copy(
+        update={
+            "hiring_outlook": _subclass_outlook(brief.hiring_outlook),
+        },
+    )
+
+    # Sanity-check the reproduction: the rebuilt outlook compares
+    # unequal as a model while its canonical fields are identical.
+    assert brief.hiring_outlook != outlook_to_brief(intelligence.outlook)
+    assert brief.hiring_outlook.model_dump(mode="json") == outlook_to_brief(
+        intelligence.outlook
+    ).model_dump(mode="json")
+
+    verification = verify_hiring_brief(brief, catalog, intelligence, state)
+
+    assert verification["outlook_verified"] is True
+
+
+def test_representational_divergence_is_named_by_diagnostic():
+    from talent_scout.analytics.outlook import OutlookAssessment
+
+    trusted = OutlookAssessment(
+        outlook="Competitive",
+        confidence="Low",
+        reason="Engine reason.",
+        supporting_postings=3,
+    )
+
+    actual = _subclass_outlook(outlook_to_brief(trusted))
+
+    diagnostic = describe_outlook_mismatch(actual, outlook_to_brief(trusted))
+
+    # The legacy diagnostic reported "No field-level difference was
+    # isolated." here; the representational fallback names the
+    # class-identity divergence explicitly.
+    assert "No field-level difference" not in diagnostic
+
+    assert "ReinstantiatedBriefOutlook" in diagnostic
+
+
+def test_canonical_comparison_still_rejects_value_mutations(
+    make_analytics_posting,
+    analytics_reference_time,
+):
+    result, catalog, intelligence, state = _verified_result(
+        make_analytics_posting,
+        analytics_reference_time,
+    )
+
+    def mutate(outlook):
+        outlook["classification"] = "Hard to fill"
+
+    brief = _mutated_brief(result, mutate)
+
+    with pytest.raises(EvidenceVerificationError) as excinfo:
+        verify_hiring_brief(brief, catalog, intelligence, state)
+
+    message = str(excinfo.value)
+
+    assert "Hiring outlook differs from trusted analytics" in message
+    assert "classification" in message

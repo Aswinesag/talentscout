@@ -252,9 +252,11 @@ class HybridSynthesisModel:
 
     def __init__(self) -> None:
         self.structured_calls = 0
+        self.schema_names = []
 
     def with_structured_output(self, schema, **kwargs):
         self.structured_calls += 1
+        self.schema_names.append(getattr(schema, "__name__", str(schema)))
 
         return self
 
@@ -472,6 +474,177 @@ def test_manifest_records_execution_status_and_model_allocation(hybrid_run):
     assert manifest["model_allocation"] == (
         run["settings"].effective_model_allocation()
     )
+
+
+class LegacyOrchestrationModel(PrimaryModel):
+    """Orchestration double that also serves legacy report synthesis.
+
+    With empty SKILL_MODEL/SYNTHESIS_MODEL settings the builder must
+    route synthesis to the orchestration model instance. The synthesis
+    structured call (``DiscretionarySelection``) is recorded and then
+    fails deterministically, exercising the verified fallback.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.schema_names = []
+        self.invocations = 0
+
+    def with_structured_output(self, schema, **kwargs):
+        self.schema_names.append(getattr(schema, "__name__", str(schema)))
+
+        return self
+
+    def invoke(self, messages):
+        self.invocations += 1
+
+        if self.invocations == 1:
+            return IntakeResult(
+                request=HiringRequest(
+                    role="Data Analyst",
+                    location="London",
+                    country_code="gb",
+                    seniority=None,
+                    work_mode=None,
+                    currency=None,
+                    details=[],
+                ),
+                questions=[],
+                assumptions=[],
+            )
+
+        if self.invocations == 2:
+            return TitleProposal(title_variants=["Data Analyst"])
+
+        raise RuntimeError("simulated synthesis provider failure")
+
+
+def make_legacy_settings() -> Settings:
+    """Legacy settings: distinct primary/relevance ids, empty optional."""
+
+    # Optional model fields are explicitly empty so the legacy
+    # inheritance under test cannot be overridden by the
+    # developer's local .env values.
+    return Settings(
+        groq_api_key="test-key",
+        groq_model="openai/gpt-oss-120b",
+        relevance_model=RELEVANCE_MODEL,
+        skill_model="",
+        synthesis_model="",
+    ).model_copy(
+        update={
+            "search_target_postings": 6,
+            "search_min_postings": 2,
+            "search_max_postings": 6,
+            "search_max_tool_calls": 6,
+            "relevance_batch_size": 3,
+            "relevance_max_model_calls": 20,
+            "relevance_max_attempts": 2,
+            "relevance_max_wait_seconds": 300,
+            "relevance_tokens_per_minute": 8000,
+            "relevance_requests_per_minute": 30,
+            "relevance_output_token_reserve": 256,
+            "relevance_schema_token_reserve": 256,
+            "skill_batch_size": 2,
+            "skill_max_model_calls": 12,
+            "enable_durable_recovery": False,
+        },
+    )
+
+
+def test_legacy_injection_routes_synthesis_to_orchestration_model(
+    tmp_path,
+    monkeypatch,
+):
+    """Synthesis inherits orchestration, never relevance (Task B).
+
+    With empty optional model settings, distinct primary and
+    relevance identifiers, and only the synthesis model left
+    uninjected, the reporting node must receive the orchestration
+    model instance and the persisted manifest must record the
+    legacy allocation with synthesis resolving to the orchestration
+    model.
+    """
+
+    monkeypatch.setattr(
+        AdzunaClient,
+        "search",
+        lambda self, query: provider_results(6),
+    )
+
+    import talent_scout.processing.inference_controller as controller_module
+    from talent_scout.processing.rate_limiter import RateLimiter
+
+    monkeypatch.setattr(
+        controller_module,
+        "RateLimiter",
+        lambda **kwargs: RateLimiter(
+            tokens_per_minute=10**9,
+            requests_per_minute=10**9,
+            max_wait_seconds=kwargs.get("max_wait_seconds", 120.0),
+        ),
+    )
+
+    settings = make_legacy_settings()
+
+    orchestration = LegacyOrchestrationModel()
+    relevance = HybridRelevanceModel()
+    relevance.schema_names = []
+    skills = HybridSkillModel()
+
+    def graph_factory():
+        return build_graph(
+            settings=settings,
+            llm=orchestration,
+            relevance_llm=relevance,
+            skill_llm=skills,
+            enable_retrieval=True,
+            enable_analytics=True,
+            enable_brief=True,
+        )
+
+    controller = WorkspaceController(
+        graph_factory=graph_factory,
+        artifact_root=tmp_path,
+    )
+
+    session = session_module.UISession()
+
+    assert controller.start_research(session, REQUEST)
+
+    assert wait_for_session(
+        controller,
+        session,
+        lambda: session.execution == "finished",
+    )
+
+    assert session.execution_status == "complete"
+
+    worker_result = controller.worker.result
+
+    assert worker_result["brief_status"] == "verified"
+
+    assert worker_result["synthesis_statistics"]["fallback_used"] is True
+
+    # The synthesis structured call reached the orchestration model,
+    # never the relevance model.
+    assert "DiscretionarySelection" in orchestration.schema_names
+    assert "DiscretionarySelection" not in relevance.schema_names
+
+    # The persisted manifest records the legacy allocation with
+    # synthesis resolving to the orchestration model.
+    brief_dir = tmp_path / "briefs" / session.thread_id
+
+    manifest = json.loads(
+        (brief_dir / "manifest.json").read_text(encoding="utf-8"),
+    )
+
+    assert manifest["model_allocation"] == {
+        "orchestration": "openai/gpt-oss-120b",
+        "relevance": RELEVANCE_MODEL,
+        "skills": RELEVANCE_MODEL,
+        "synthesis": "openai/gpt-oss-120b",
+    }
 
 
 def test_native_hitl_preserved_under_hybrid_profile(tmp_path, monkeypatch):

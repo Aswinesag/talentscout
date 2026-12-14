@@ -367,13 +367,13 @@ class Settings(BaseSettings):
         )
 
     def resolved_synthesis_model(self) -> str:
-        """Report synthesis model identifier."""
+        """Report synthesis model identifier.
 
-        return (
-            self.synthesis_model.strip()
-            or self.relevance_model.strip()
-            or self.groq_model.strip()
-        )
+        Synthesis inherits the orchestration model, never the
+        relevance model.
+        """
+
+        return self.synthesis_model.strip() or self.groq_model.strip()
 
     def effective_model_allocation(self) -> dict[str, str]:
         """Sanitized task-to-model allocation for this configuration.
